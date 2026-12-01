@@ -1,0 +1,33 @@
+import type { Config } from "./config.ts";
+
+export type Decision = "allow" | "ask" | "deny";
+
+export class PermissionManager {
+  private config: Config;
+  private planMode: boolean;
+  private sessionAllowed = new Set<string>();
+
+  constructor(config: Config, planMode: boolean) {
+    this.config = config;
+    this.planMode = planMode;
+  }
+
+  setPlanMode(planMode: boolean): void {
+    this.planMode = planMode;
+  }
+
+  isPlanMode(): boolean {
+    return this.planMode;
+  }
+
+  decide(toolName: string, readOnly: boolean): Decision {
+    if (this.planMode && !readOnly) return "deny";
+    if (this.sessionAllowed.has(toolName)) return "allow";
+    if (this.config.yolo) return "allow";
+    return this.config.permissions[toolName] ?? "ask";
+  }
+
+  allowForSession(toolName: string): void {
+    this.sessionAllowed.add(toolName);
+  }
+}

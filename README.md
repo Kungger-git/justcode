@@ -1,0 +1,373 @@
+# justcode
+
+A terminal coding assistant with a full-screen Rust TUI and a small, dependency-free
+Node agent. It speaks the OpenAI chat-completions API, so it works with any compatible
+endpoint — a hosted gateway, a local vLLM/SGLang/llama.cpp server, or anything else that
+implements streaming tool calls.
+
+There is no account system, no login, and no credential database. justcode only needs a
+base URL, a model id, and optionally an API key. Out of the box it uses OpenRouter's free
+models and reads `OPENROUTER_KEY` from `~/.env`.
+
+```bash
+justcode                     # full-screen TUI
+justcode --cli               # the original line-oriented CLI
+justcode --cli "fix the failing test"
+```
+
+## Features
+
+- Full-screen ratatui interface: header, scrollable transcript with Markdown, tool cards
+  with inline diffs, auto-growing composer, status bar, and modal dialogs.
+- Streaming responses, reasoning display, tool calling, permission prompts, sessions,
+  context compaction, and plan mode.
+- Automatic model fallback: when the active model is rate-limited or missing, justcode
+  moves to another configured or free model without duplicating output.
+- OpenRouter defaults: `particle-ai/particle-1:free` plus free fallbacks, with the API key
+  read from `OPENROUTER_KEY` in `~/.env`.
+- Tools: `read`, `write`, `edit`, `multiedit`, `bash`, `grep`, `glob`, `ls`, `todo`.
+- Sessions and input history persist between runs in SQLite.
+- No app-imposed message caps, metering, or paywalls.
+
+## Requirements
+
+- Node.js **22.18+** (Node 26 recommended). The agent runs the TypeScript sources directly.
+- Rust **1.88+** and Cargo for the TUI. The Node CLI works without Rust.
+- Optional: `rg` (ripgrep) for faster content search.
+
+## Install
+
+```bash
+git clone <this repo> justcode
+cd justcode
+
+cargo build --release --manifest-path tui/Cargo.toml
+npm link                 # or: ./install.sh
+```
+
+`install.sh` builds the release TUI and symlinks `justcode` (and, when built,
+`justcode-tui`) into `~/.local/bin` by default.
+
+## Connecting to a model
+
+justcode defaults to OpenRouter's free models:
+
+- Base URL: `https://openrouter.ai/api/v1`
+- Model: `particle-ai/particle-1:free`
+- Fallbacks: other current free coding models (Nemotron Ultra, Gemma 4, ERNIE Flash)
+
+Put the key in `~/.env`:
+
+```bash
+OPENROUTER_KEY=sk-or-v1-...
+```
+
+Then run `justcode`. `OPENROUTER_API_KEY` is accepted as an alias. The key is only used
+when the endpoint is OpenRouter, and it is never written into `process.env`, so commands run
+by the agent cannot inherit it from the environment.
+
+Configuration is resolved in this order (later wins):
+
+1. Built-in defaults: `https://openrouter.ai/api/v1` and
+   `particle-ai/particle-1:free`.
+2. `~/.config/justcode/config.json` (or `$XDG_CONFIG_HOME/justcode/config.json`).
+3. `justcode.json` in the working directory.
+4. `~/.env`, then `./.env` (the project file wins; real environment variables win over both).
+5. Environment variables.
+6. Command-line flags.
+
+| Setting | Flag | Environment | Config key |
+| --- | --- | --- | --- |
+| Base URL | `--base-url` | `JUSTCODE_BASE_URL` | `baseUrl` |
+| Model | `-m`, `--model` | `JUSTCODE_MODEL` | `model` |
+| API key | `--api-key` | `JUSTCODE_API_KEY` | `apiKey` |
+| OpenRouter key | — | `OPENROUTER_KEY`, `OPENROUTER_API_KEY` | — |
+
+Key precedence: `--api-key` > `JUSTCODE_API_KEY` > config `apiKey` > `OPENROUTER_KEY`
+from `.env`.
+
+The key is optional for local endpoints. When it is empty, justcode sends no
+`Authorization` header at all. The TUI header shows whether a key is configured and whether
+the endpoint is reachable.
+
+### Examples
+
+Default OpenRouter setup:
+
+```bash
+justcode
+justcode --cli "fix the failing test"
+```
+
+Explicit model or paid model:
+
+```bash
+justcode -m particle-ai/particle-1:free
+justcode -m <provider>/<model-id>
+```
+
+Local server, no key:
+
+```bash
+JUSTCODE_BASE_URL=http://127.0.0.1:8000/v1 justcode --cli -m local-model -y "hello"
+```
+
+If the endpoint returns 401 or 403, set `apiKey`/`--api-key`, or point justcode at an
+endpoint that does not require authentication.
+
+### Model fallbacks
+
+justcode can move to another working model automatically when the active one is
+unavailable. A model is considered unavailable on 400, 401, 402, 403, 404, 408, 409, 422,
+429, or 5xx responses, and on network failures. If a model has already streamed part of an
+answer, justcode reports the error instead of switching, so output is never duplicated.
+
+```bash
+# Try these models in order on the same endpoint.
+justcode --fallback-model nvidia/nemotron-3-ultra-550b-a55b:free \
+         --fallback-model google/gemma-4-31b-it:free
+
+# Or use a different endpoint and key for a fallback via config (see below).
+```
+
+By default `autoFallback` is on: if no configured fallback works, justcode asks the current
+endpoint for `/models` and tries other models. With an API key configured it only considers
+models whose id contains `free`, so a fallback cannot quietly start charging you; a keyless
+endpoint (typically local) may try any chat model. Set `--no-auto-fallback` or
+`"autoFallback": false` to disable discovery. After a switch, the TUI shows a notice and
+the header updates to the new model; `/models` then lists that endpoint's models.
+
+## TUI
+
+`justcode` opens the full-screen interface. It starts immediately and checks the endpoint
+in the background; the connection dot in the header turns green when `/models` responds.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | send the message |
+| `Alt+Enter`, `Ctrl+J` | insert a newline |
+| `Esc` | close a dialog, cancel a request, or clear the composer |
+| `Ctrl+C` | cancel, clear, or quit |
+| `Ctrl+Q` | quit |
+| `Ctrl+K` | command palette |
+| `Ctrl+O` / `Ctrl+S` | model picker / session picker |
+| `Ctrl+P` | toggle plan mode |
+| `Ctrl+R` | toggle reasoning display |
+| `Ctrl+T` | cycle colour themes |
+| `Ctrl+L` | clear the transcript |
+| `Ctrl+E` | expand the most recent tool output |
+| `PageUp` / `PageDown`, mouse wheel | scroll the transcript |
+
+Type `/` to open the slash-command popup. Permission dialogs preview the exact file diff
+or shell command and offer allow once, allow for the session, or deny.
+
+Themes: `justcode` (default), `midnight`, and `mono`. Select one with `--theme` or
+`Ctrl+T`.
+
+Backend selection can be overridden with `--backend <path/to/src/rpc.ts>` or
+`JUSTCODE_BACKEND`. `JUSTCODE_TUI` selects the TUI binary for the `justcode` launcher.
+
+## CLI
+
+`justcode --cli` runs the line-oriented interface. It accepts the same connection flags
+plus:
+
+```bash
+justcode --cli                         # interactive REPL
+justcode --cli "fix the failing test"  # one request, then exit
+justcode --cli -p "summarize src"      # print mode: answer on stdout, progress on stderr
+justcode --cli -c                      # continue the latest session in this directory
+justcode --cli --resume ses_abc123     # resume a specific session
+justcode --cli --plan "refactor?"      # start read-only
+justcode --cli -y "format the repo"    # auto-approve tools (careful)
+```
+
+Other flags: `--verbose`, `--reasoning`, `--list`, `-h/--help`, `-v/--version`.
+
+### Slash commands
+
+| Command | Description |
+| --- | --- |
+| `/help` | show commands and options |
+| `/clear` | clear the current conversation |
+| `/compact` | summarize older messages to free context |
+| `/model [id]` | show or set the model |
+| `/models` | list models advertised by the endpoint |
+| `/sessions` | list saved sessions |
+| `/resume <id>` | switch to a saved session |
+| `/plan` | toggle read-only plan mode |
+| `/cost` | token totals and estimated context |
+| `/init` | generate a `JUSTCODE.md` for this repository |
+| `/tools` | list tools and their permission modes |
+| `/connection` | show and re-check the endpoint |
+| `/verbose` | toggle full tool output |
+| `/reasoning` | toggle the reasoning stream |
+| `/yolo` | toggle auto-approval |
+| `/exit` | quit |
+
+In the CLI, `Ctrl+C` cancels the running request; press it twice at the prompt to exit.
+Multi-line input: end a line with `\`.
+
+## Tools and permissions
+
+| Tool | Purpose | Default permission |
+| --- | --- | --- |
+| `read` | read files with line numbers | allow |
+| `write` | create or overwrite a file | ask |
+| `edit` | exact-string replacement with a diff | ask |
+| `multiedit` | several replacements in one file | ask |
+| `bash` | run a shell command (timeout, process-group kill) | ask |
+| `grep` | search file contents | allow |
+| `glob` | find files by pattern | allow |
+| `ls` | list a directory | allow |
+| `todo` | keep a short task list | allow |
+
+When a tool needs approval you can allow it once, allow it for the session, or deny it.
+`--yolo` (or `/yolo`) skips prompts. Plan mode blocks every non-read-only tool.
+
+## Configuration
+
+```json
+{
+  "model": "particle-ai/particle-1:free",
+  "baseUrl": "https://openrouter.ai/api/v1",
+  "apiKey": "",
+  "maxTokens": 8192,
+  "temperature": 0.2,
+  "contextWindow": 200000,
+  "compactAt": 0.8,
+  "maxRetries": 4,
+  "yolo": false,
+  "allowOutsideWorkspace": false,
+  "showReasoning": false,
+  "reasoningEffort": "high",
+  "fallbackModels": [
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "google/gemma-4-31b-it:free",
+    "baidu/ernie-5.5-flash-preview:free"
+  ],
+  "autoFallback": true,
+  "fallbacks": [
+    {
+      "model": "qwen2.5-coder:14b",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "context": 32768
+    }
+  ],
+  "permissions": {
+    "read": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "ls": "allow",
+    "todo": "allow",
+    "write": "ask",
+    "edit": "ask",
+    "multiedit": "ask",
+    "bash": "ask"
+  }
+}
+```
+
+Leave `apiKey` empty (or omit it) for endpoints that do not need one; with OpenRouter the
+key is picked up from `OPENROUTER_KEY` in `~/.env`. Environment overrides:
+`JUSTCODE_MODEL`, `JUSTCODE_BASE_URL`, `JUSTCODE_API_KEY`, `JUSTCODE_MAX_TOKENS`,
+`JUSTCODE_YOLO=1`, `JUSTCODE_SHOW_REASONING=1`, `JUSTCODE_FALLBACK_MODELS`
+(comma-separated), `JUSTCODE_AUTO_FALLBACK=0|1`, and the OpenRouter key variables
+`OPENROUTER_KEY` / `OPENROUTER_API_KEY`.
+
+`fallbacks` entries may specify their own `baseUrl`, `apiKey`, and `context` (tokens);
+omitted values inherit the primary endpoint and its context window. `--fallback-model`
+adds models on the primary endpoint, while `--no-auto-fallback` disables free-model
+discovery. Discovered models update the compaction threshold from their advertised context
+window.
+
+Project instructions are read automatically from `JUSTCODE.md`, `AGENTS.md`, or
+`.justcode/instructions.md` in the working directory and its parents.
+
+Sessions, token totals, and input history live in
+`~/.local/share/justcode/` (`$XDG_DATA_HOME/justcode`).
+
+## About limits
+
+justcode imposes no limits of its own. It sends every request you make.
+
+Hosted endpoints may enforce their own quotas. When one is exhausted the gateway usually
+returns HTTP 429; justcode shows the message and reset time it receives. Switch models with
+`/models` and `/model`, configure `fallbackModels`/`fallbacks` so justcode moves to a
+working model automatically, or run an open-weights model locally to remove upstream limits
+entirely.
+
+OpenRouter sets an account-wide daily request limit for `:free` models. Falling back to
+another free model does not bypass that limit, and agent runs with several tool calls use
+several requests. Wait for the reset, use a paid model, or add credits to OpenRouter to
+raise the free-model cap.
+
+## Safety
+
+- Writes and edits are confined to the working directory unless `allowOutsideWorkspace`
+  is enabled. Symlinks are resolved before the check.
+- Shell commands run with a timeout (default 120s) and are killed as a process group when
+  they time out or you cancel.
+- Nothing is sent anywhere except the configured model endpoint. No telemetry.
+- API keys are read into the config object only. `~/.env` is never copied into
+  `process.env`, so commands run by the agent cannot inherit the key.
+- The TUI never stores API keys; config is read from the files and environment above.
+
+## How it works
+
+```
+tui/                Rust full-screen UI (ratatui)
+  src/main.rs       argument parsing, terminal setup, event loop
+  src/backend.rs    spawns and speaks JSONL with the Node agent
+  src/protocol.rs   event/message types
+  src/app.rs        state, key handling, actions
+  src/ui.rs         layout, transcript, composer, modals
+  src/theme.rs      colour themes and Markdown styles
+src/rpc.ts          headless JSONL backend used by the TUI
+src/cli.ts          line-oriented CLI
+src/config.ts       defaults, config files, environment, key resolution
+src/dotenv.ts       reads ~/.env and ./.env without touching process.env
+src/agent.ts        the tool loop: stream -> tool calls -> results -> repeat
+src/provider.ts     OpenAI-compatible SSE client, retries, 429 handling
+src/session.ts      conversation state, SQLite persistence, auto-compaction
+src/permissions.ts  allow / ask / deny policy and plan mode
+src/tools/          read, write, edit, multiedit, bash, grep, glob, ls, todo
+```
+
+The TUI and CLI share the same agent. The TUI starts `src/rpc.ts` as a child process and
+exchanges one JSON object per line: prompts, commands, permission answers, and shutdown
+going in; streaming text, reasoning, tool events, usage, state, and command responses
+coming out. That boundary keeps the TUI responsive and leaves room for a future native
+Rust agent without changing the interface.
+
+## Development
+
+```bash
+npm test                         # Node tests; mock SSE server, no real calls
+cargo test --workspace           # Rust tests
+cargo fmt --check
+cargo clippy --workspace
+```
+
+For manual TUI work without spending quota, start any OpenAI-compatible mock that streams
+SSE (see `test/mock-server.ts` for a scriptable example), then point the TUI at it:
+
+```bash
+cargo run --manifest-path tui/Cargo.toml -- \
+  --base-url http://127.0.0.1:8787/v1 --api-key test
+```
+
+## Troubleshooting
+
+- **Connection dot stays red / 401** — the endpoint needs a key; set `OPENROUTER_KEY` in
+  `~/.env`, `JUSTCODE_API_KEY`, or `--api-key`, or use an unauthenticated endpoint.
+- **`justcode: the Rust TUI has not been built yet`** — run
+  `cargo build --release --manifest-path tui/Cargo.toml`, or use `justcode --cli`.
+- **404 / “No endpoints found matching your data policy”** — OpenRouter may require
+  enabling free endpoints that log prompts in your
+  [privacy settings](https://openrouter.ai/settings/privacy).
+- **429 / free-model limit** — OpenRouter's `:free` models share an account-wide daily
+  limit, and agent runs use several requests. Wait for the reset, use a paid model, add
+  credits to raise the cap, or point justcode at a local server.
+- **Tools always denied in scripts** — non-interactive runs cannot prompt; add `--yolo`
+  or set the relevant permission to `allow`.

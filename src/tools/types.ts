@@ -1,0 +1,54 @@
+import type { Config } from "../config.ts";
+
+export interface ToolContext {
+  cwd: string;
+  config: Config;
+  signal?: AbortSignal;
+}
+
+export interface Tool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  /** Read-only tools are allowed in plan mode. */
+  readOnly: boolean;
+  execute(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
+  summarize?(args: Record<string, unknown>): string;
+}
+
+export function stringArg(
+  args: Record<string, unknown>,
+  key: string,
+  fallback?: string,
+): string {
+  const value = args[key];
+  if (typeof value === "string") return value;
+  if (fallback !== undefined) return fallback;
+  throw new Error(`Missing required string argument "${key}".`);
+}
+
+export function numberArg(
+  args: Record<string, unknown>,
+  key: string,
+  fallback?: number,
+): number {
+  const value = args[key];
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  if (fallback !== undefined) return fallback;
+  throw new Error(`Missing required numeric argument "${key}".`);
+}
+
+export function boolArg(
+  args: Record<string, unknown>,
+  key: string,
+  fallback = false,
+): boolean {
+  const value = args[key];
+  if (typeof value === "boolean") return value;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return fallback;
+}

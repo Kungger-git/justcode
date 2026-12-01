@@ -1,0 +1,28 @@
+{
+  "name": "justcode",
+  "version": "0.1.0",
+  "description": "A terminal coding assistant with a Rust TUI, powered by any OpenAI-compatible model",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "justcode": "./bin/justcode.js"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "start:tui": "cargo run --manifest-path tui/Cargo.toml --",
+    "build:tui": "cargo build --release --manifest-path tui/Cargo.toml",
+    "test": "node --test test/",
+    "test:tui": "cargo test --workspace"
+  },
+  "keywords": [
+    "ai",
+    "coding-assistant",
+    "cli",
+    "tui",
+    "agent",
+    "openrouter"
+  ]
+}

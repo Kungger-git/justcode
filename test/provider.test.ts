@@ -7,6 +7,7 @@ import { Provider } from "../src/provider.ts";
 interface Captured {
   method: string;
   authorization: string | undefined;
+  body: string;
 }
 
 async function captureServer(): Promise<{
@@ -16,12 +17,14 @@ async function captureServer(): Promise<{
 }> {
   const requests: Captured[] = [];
   const server = createServer((request, response) => {
-    requests.push({
-      method: request.method ?? "",
-      authorization: request.headers.authorization,
-    });
-    request.resume();
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     request.on("end", () => {
+      requests.push({
+        method: request.method ?? "",
+        authorization: request.headers.authorization,
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
       response.writeHead(200, { "content-type": "application/json" });
       if (request.method === "GET") {
         response.end(JSON.stringify({ data: [{ id: "test-model" }] }));
@@ -80,6 +83,32 @@ test("provider sends a bearer token when a key is configured", async () => {
     for (const request of server.requests) {
       assert.equal(request.authorization, "Bearer test");
     }
+  } finally {
+    await server.close();
+  }
+});
+
+test("provider sends reasoning_effort when configured and can change it", async () => {
+  const server = await captureServer();
+  try {
+    const provider = new Provider({
+      baseUrl: server.baseUrl,
+      model: "test-model",
+      maxTokens: 64,
+      temperature: 0,
+      maxRetries: 0,
+      reasoningEffort: "high",
+    });
+    await provider.complete([{ role: "user", content: "hi" }]);
+    assert.equal(JSON.parse(server.requests[0].body).reasoning_effort, "high");
+
+    provider.setReasoningEffort("none");
+    await provider.complete([{ role: "user", content: "hi" }]);
+    assert.equal(JSON.parse(server.requests[1].body).reasoning_effort, "none");
+
+    provider.setReasoningEffort(undefined);
+    await provider.complete([{ role: "user", content: "hi" }]);
+    assert.equal("reasoning_effort" in JSON.parse(server.requests[2].body), false);
   } finally {
     await server.close();
   }

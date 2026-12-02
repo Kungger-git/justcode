@@ -30,7 +30,9 @@ pub struct BackendOptions {
     pub auto_fallback: bool,
     pub yolo: bool,
     pub plan: bool,
+    pub accept_edits: bool,
     pub reasoning: bool,
+    pub reasoning_effort: Option<String>,
     pub resume: Option<String>,
     pub continue_session: bool,
 }
@@ -135,8 +137,14 @@ impl Backend {
         if options.plan {
             command.arg("--plan");
         }
+        if options.accept_edits {
+            command.arg("--accept-edits");
+        }
         if options.reasoning {
             command.arg("--reasoning");
+        }
+        if let Some(effort) = options.reasoning_effort.as_deref() {
+            command.arg("--reasoning-effort").arg(effort);
         }
         if let Some(resume) = options.resume.as_deref() {
             command.arg("--resume").arg(resume);

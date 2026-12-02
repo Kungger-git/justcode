@@ -5,10 +5,21 @@ import { createInterface } from "node:readline";
 import type { Interface as ReadlineInterface } from "node:readline";
 import { Agent } from "./agent.ts";
 import type { AgentUI, PermissionAnswer } from "./agent.ts";
-import { DEFAULT_MODEL, VERSION, applyOpenRouterKey, dataDir, loadConfig } from "./config.ts";
-import type { Config } from "./config.ts";
+import { discoverCommands, expandCommand, findCommand } from "./commands.ts";
+import {
+  DEFAULT_MODEL,
+  REASONING_EFFORTS,
+  VERSION,
+  applyOpenRouterKey,
+  dataDir,
+  estimateCost,
+  loadConfig,
+  parseReasoningEffort,
+} from "./config.ts";
+import type { Config, ReasoningEffort } from "./config.ts";
 import { isAbortError } from "./errors.ts";
 import { generateInstructions } from "./init.ts";
+import { expandMentions } from "./mentions.ts";
 import { PermissionManager } from "./permissions.ts";
 import { createProvider } from "./provider.ts";
 import type { FallbackProvider, FallbackSwitchHandler } from "./provider.ts";
@@ -25,6 +36,7 @@ import {
   warn,
 } from "./render.ts";
 import { Session } from "./session.ts";
+import { bashTool } from "./tools/bash.ts";
 import { createTools } from "./tools/index.ts";
 import { resetTodos } from "./tools/todo.ts";
 import type { Tool } from "./tools/index.ts";
@@ -38,12 +50,14 @@ interface Args {
   autoFallback: boolean | undefined;
   yolo: boolean;
   plan: boolean;
+  acceptEdits: boolean;
   resume: string | true | undefined;
   continueSession: boolean;
   list: boolean;
   print: boolean;
   verbose: boolean;
   reasoning: boolean;
+  reasoningEffort: ReasoningEffort | undefined;
   help: boolean;
   version: boolean;
 }
@@ -58,12 +72,14 @@ function parseArgs(argv: string[]): Args {
     autoFallback: undefined,
     yolo: false,
     plan: false,
+    acceptEdits: false,
     resume: undefined,
     continueSession: false,
     list: false,
     print: false,
     verbose: false,
     reasoning: false,
+    reasoningEffort: undefined,
     help: false,
     version: false,
   };
@@ -123,6 +139,9 @@ function parseArgs(argv: string[]): Args {
       case "--plan":
         args.plan = true;
         break;
+      case "--accept-edits":
+        args.acceptEdits = true;
+        break;
       case "--resume": {
         const next = argv[i + 1];
         if (next && !next.startsWith("-")) {
@@ -151,6 +170,19 @@ function parseArgs(argv: string[]): Args {
       case "--reasoning":
         args.reasoning = true;
         break;
+      case "--reasoning-effort":
+      case "--think": {
+        const value = argv[++i];
+        if (!value) throw new Error(`${arg} needs a value.`);
+        const effort = parseReasoningEffort(value);
+        if (!effort) {
+          throw new Error(
+            `Invalid reasoning effort "${value}". Use ${REASONING_EFFORTS.join(", ")} (or off).`,
+          );
+        }
+        args.reasoningEffort = effort;
+        break;
+      }
       case "--":
         positional.push(...argv.slice(i + 1));
         i = argv.length;
@@ -189,15 +221,20 @@ ${style.bold("Options")}
                         do not try other free models advertised by the endpoint
   -y, --yolo            skip permission prompts (use with care)
       --plan            start in read-only plan mode
+      --accept-edits    auto-approve file writes, still ask for other tools
       --verbose         show full tool output
       --reasoning       show the model's reasoning stream
+      --reasoning-effort <level>
+                        none, minimal, low, medium, high, or max
       --list            list saved sessions
   -h, --help            show this help
   -v, --version         show the version
 
 ${style.bold("Slash commands")}  /help /clear /compact /model /models /sessions
-                     /resume /plan /cost /init /tools /connection /verbose
-                     /yolo /exit
+                     /resume /plan /mode /commands /cost /init /tools
+                     /connection /verbose /reasoning /think /yolo /exit
+
+${style.bold("Composer")}  prefix ! to run a shell command, use @path to attach a file
 `;
 }
 
@@ -460,6 +497,7 @@ function applyArgsToConfig(config: Config, args: Args): void {
   if (args.autoFallback !== undefined) config.autoFallback = args.autoFallback;
   if (args.yolo) config.yolo = true;
   if (args.reasoning) config.showReasoning = true;
+  if (args.reasoningEffort !== undefined) config.reasoningEffort = args.reasoningEffort;
 }
 
 function makeProvider(config: Config, onSwitch?: FallbackSwitchHandler): FallbackProvider {
@@ -527,7 +565,8 @@ async function main(): Promise<void> {
 
   const provider = makeProvider(config);
   const tools: Tool[] = createTools();
-  const permissions = new PermissionManager(config, args.plan);
+  const permissions = new PermissionManager(config, args.plan, args.acceptEdits);
+  const customCommands = discoverCommands(cwd);
   const interactive = process.stdin.isTTY && args.prompt === undefined && !args.print;
   const cleanStdout = args.print || !process.stdout.isTTY;
   const canPrompt = process.stdin.isTTY === true && !args.print;
@@ -600,6 +639,7 @@ async function main(): Promise<void> {
     }
 
     let prompt = args.prompt;
+    let commandModel: string | undefined;
     if (prompt === undefined) {
       if (process.stdin.isTTY) {
         error('No prompt provided. Try: justcode "explain this repository"');
@@ -612,12 +652,23 @@ async function main(): Promise<void> {
       process.exit(2);
     }
 
+    if (prompt.startsWith("/")) {
+      const [name, ...rest] = prompt.trim().split(/\s+/);
+      const command = findCommand(customCommands, name);
+      if (command) {
+        prompt = expandCommand(command, rest.join(" "));
+        commandModel = command.model;
+      }
+    }
+    prompt = expandMentions(prompt, cwd);
+
     const controller = new AbortController();
     const onSignal = () => controller.abort();
     process.on("SIGINT", onSignal);
     oneShotRl?.on("SIGINT", onSignal);
 
     try {
+      if (commandModel) agent.setModel(commandModel);
       await agent.run(prompt, controller.signal);
       ui.idle();
     } catch (err) {
@@ -801,6 +852,42 @@ async function main(): Promise<void> {
         permissions.setPlanMode(!permissions.isPlanMode());
         success(permissions.isPlanMode() ? "Plan mode on (read-only)." : "Plan mode off.");
         return true;
+      case "/mode":
+      case "/accept-edits": {
+        if (command.toLowerCase() === "/accept-edits" && !value) {
+          permissions.setAcceptEdits(!permissions.isAcceptEdits());
+        } else if (!value) {
+          info(`Permission mode: ${permissions.mode()}.`);
+          info("Set with /mode default|accept-edits|plan.");
+          return true;
+        } else {
+          if (!permissions.setMode(value)) {
+            warn(`Unknown mode "${value}". Use default, accept-edits, or plan.`);
+            return true;
+          }
+        }
+        success(
+          permissions.isPlanMode()
+            ? "Plan mode on (read-only)."
+            : permissions.isAcceptEdits()
+              ? "Accept-edits mode on: file writes run without prompts."
+              : "Permission mode: default.",
+        );
+        return true;
+      }
+      case "/commands": {
+        if (customCommands.length === 0) {
+          info("No custom commands found.");
+          info("Add Markdown files under ~/.config/justcode/commands/ or ./.justcode/commands/.");
+          return true;
+        }
+        for (const item of customCommands) {
+          process.stdout.write(
+            `  ${style.bold(`/${item.name}`).padEnd(28)} ${style.dim(item.source)}  ${style.gray(item.description)}\n`,
+          );
+        }
+        return true;
+      }
       case "/yolo":
         config.yolo = !config.yolo;
         warn(config.yolo ? "Auto-approve on. Tools run without prompts." : "Auto-approve off.");
@@ -813,12 +900,40 @@ async function main(): Promise<void> {
         config.showReasoning = !config.showReasoning;
         success(config.showReasoning ? "Reasoning stream on." : "Reasoning stream off.");
         return true;
+      case "/think":
+      case "/effort": {
+        if (!value) {
+          info(`Reasoning effort: ${config.reasoningEffort ?? "model default"}.`);
+          info(`Set with /think <${REASONING_EFFORTS.join("|")}> (or off).`);
+          return true;
+        }
+        const normalized = value.toLowerCase();
+        if (normalized === "auto" || normalized === "default") {
+          config.reasoningEffort = undefined;
+          provider.setReasoningEffort(undefined);
+          success("Reasoning effort reset to the model default.");
+          return true;
+        }
+        const effort = parseReasoningEffort(normalized);
+        if (!effort) {
+          warn(`Unknown effort "${value}". Use ${REASONING_EFFORTS.join(", ")} or off.`);
+          return true;
+        }
+        config.reasoningEffort = effort;
+        provider.setReasoningEffort(effort);
+        success(
+          effort === "none"
+            ? "Thinking off for this session."
+            : `Reasoning effort set to ${effort}.`,
+        );
+        return true;
+      }
       case "/cost":
         process.stdout.write(
           `${style.bold("Session")} ${session.id}\n` +
             `  messages: ${session.messages.length}  ·  estimated context: ~${session.estimatedTokens().toLocaleString()} tokens\n` +
             `  tokens reported: ${session.inputTokens.toLocaleString()} in / ${session.outputTokens.toLocaleString()} out\n` +
-            `  cost: not tracked\n`,
+            `  estimated cost: ${estimateCost(config, session.inputTokens, session.outputTokens)?.toFixed(4) ?? "set pricing in config"}\n`,
         );
         return true;
       case "/tools":
@@ -858,6 +973,30 @@ async function main(): Promise<void> {
     }
   };
 
+  const runTurn = async (text: string, modelOverride?: string): Promise<void> => {
+    const previousModel = config.model;
+    if (modelOverride) agent.setModel(modelOverride);
+    busy = true;
+    controller = new AbortController();
+    ui.onStatus("Thinking…");
+    try {
+      await agent.run(expandMentions(text, cwd), controller.signal);
+      ui.idle();
+    } catch (err) {
+      ui.idle();
+      if (isAbortError(err)) {
+        warn("Cancelled.");
+      } else {
+        error(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      busy = false;
+      controller = undefined;
+      if (modelOverride) agent.setModel(previousModel);
+      session.save();
+    }
+  };
+
   try {
     while (true) {
       const input = await promptMultiline();
@@ -865,30 +1004,43 @@ async function main(): Promise<void> {
       const trimmed = input.trim();
       if (trimmed.length === 0) continue;
 
+      if (trimmed.startsWith("!")) {
+        const command = trimmed.slice(1).trim();
+        if (!command) {
+          warn("Usage: ! <shell command>");
+          continue;
+        }
+        if (permissions.isPlanMode()) {
+          warn("Plan mode is read-only. Switch modes to run shell commands.");
+          continue;
+        }
+        if (permissions.decide("bash", false) === "deny") {
+          warn('Permission for "bash" is set to deny.');
+          continue;
+        }
+        info(`$ ${command}`);
+        try {
+          const output = await bashTool.execute({ command }, { cwd, config });
+          process.stdout.write(`${output}\n`);
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        continue;
+      }
+
       if (trimmed.startsWith("/")) {
+        const [name, ...rest] = trimmed.split(/\s+/);
+        const custom = findCommand(customCommands, name);
+        if (custom) {
+          await runTurn(expandCommand(custom, rest.join(" ")), custom.model);
+          continue;
+        }
         const shouldContinue = await handleCommand(trimmed);
         if (!shouldContinue) break;
         continue;
       }
 
-      busy = true;
-      controller = new AbortController();
-      ui.onStatus("Thinking…");
-      try {
-        await agent.run(input, controller.signal);
-        ui.idle();
-      } catch (err) {
-        ui.idle();
-        if (isAbortError(err)) {
-          warn("Cancelled.");
-        } else {
-          error(err instanceof Error ? err.message : String(err));
-        }
-      } finally {
-        busy = false;
-        controller = undefined;
-        session.save();
-      }
+      await runTurn(input);
     }
   } finally {
     rl.removeListener("SIGINT", sigint);

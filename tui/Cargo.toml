@@ -6,9 +6,17 @@ rust-version = "1.88"
 description = "Full-screen terminal UI for justcode"
 license = "MIT"
 
+[lib]
+name = "justcode_tui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "justcode-tui"
 path = "src/main.rs"
+
+[[example]]
+name = "render_demo"
+path = "examples/render_demo.rs"
 
 [dependencies]
 anyhow = "1"

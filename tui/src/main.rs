@@ -14,7 +14,8 @@ use crate::theme::Theme;
 use anyhow::{Context, Result};
 use clap::Parser;
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, Event as TermEvent, EventStream, MouseEventKind,
+    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+    Event as TermEvent, EventStream, MouseEventKind,
 };
 use crossterm::execute;
 use futures_util::StreamExt;
@@ -74,9 +75,17 @@ struct Args {
     #[arg(long)]
     plan: bool,
 
+    /// Auto-approve file writes, but keep asking for other tools
+    #[arg(long)]
+    accept_edits: bool,
+
     /// Show model reasoning
     #[arg(long)]
     reasoning: bool,
+
+    /// Reasoning effort: none, minimal, low, medium, high, or max
+    #[arg(long = "reasoning-effort", alias = "think", value_name = "LEVEL")]
+    reasoning_effort: Option<String>,
 
     /// Resume a saved session id
     #[arg(long, value_name = "ID")]
@@ -121,7 +130,9 @@ async fn main() -> Result<()> {
         auto_fallback: !args.no_auto_fallback,
         yolo: args.yolo,
         plan: args.plan,
+        accept_edits: args.accept_edits,
         reasoning: args.reasoning,
+        reasoning_effort: args.reasoning_effort,
         resume: args.resume,
         continue_session: args.continue_session,
     };
@@ -131,9 +142,12 @@ async fn main() -> Result<()> {
         .context("failed to start the justcode backend")?;
     let mut app = App::new(theme);
     app.cwd = cwd.display().to_string();
+    if let Action::Command { id, name, args } = app.bootstrap() {
+        backend.command(&id, &name, args).await?;
+    }
 
     let mut terminal = ratatui::init();
-    if let Err(error) = execute!(io::stdout(), EnableMouseCapture) {
+    if let Err(error) = execute!(io::stdout(), EnableMouseCapture, EnableFocusChange) {
         ratatui::restore();
         return Err(error.into());
     }
@@ -141,7 +155,7 @@ async fn main() -> Result<()> {
 
     let result = run(&mut terminal, &mut app, &mut backend).await;
 
-    let _ = execute!(io::stdout(), DisableMouseCapture);
+    let _ = execute!(io::stdout(), DisableFocusChange, DisableMouseCapture);
     ratatui::restore();
     backend.close().await;
 
@@ -154,6 +168,7 @@ fn install_panic_hook() {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = execute!(
             io::stdout(),
+            DisableFocusChange,
             DisableMouseCapture,
             crossterm::terminal::LeaveAlternateScreen
         );
@@ -174,10 +189,12 @@ async fn run(terminal: &mut DefaultTerminal, app: &mut App, backend: &mut Backen
                 match maybe {
                     Some(Ok(TermEvent::Key(key))) => {
                         let action = app.handle_key(key);
-                        if apply(action, app, backend).await? {
+                        if apply(action, app, backend, terminal).await? {
                             break;
                         }
                     }
+                    Some(Ok(TermEvent::FocusGained)) => app.set_focused(true),
+                    Some(Ok(TermEvent::FocusLost)) => app.set_focused(false),
                     Some(Ok(TermEvent::Mouse(mouse))) => match mouse.kind {
                         MouseEventKind::ScrollUp => {
                             app.scroll = app.scroll.saturating_add(3).min(app.max_scroll);
@@ -225,7 +242,12 @@ async fn run(terminal: &mut DefaultTerminal, app: &mut App, backend: &mut Backen
     Ok(())
 }
 
-async fn apply(action: Action, app: &mut App, backend: &mut Backend) -> Result<bool> {
+async fn apply(
+    action: Action,
+    app: &mut App,
+    backend: &mut Backend,
+    terminal: &mut DefaultTerminal,
+) -> Result<bool> {
     match action {
         Action::None => Ok(false),
         Action::Quit => {
@@ -248,5 +270,56 @@ async fn apply(action: Action, app: &mut App, backend: &mut Backend) -> Result<b
             backend.command(&id, &name, args).await?;
             Ok(false)
         }
+        Action::ExternalEditor => {
+            edit_prompt(app, terminal)?;
+            Ok(false)
+        }
     }
+}
+
+fn edit_prompt(app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+    let path = std::env::temp_dir().join(format!("justcode-prompt-{}.md", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&path)
+        .context("could not create the prompt file")?;
+    std::io::Write::write_all(&mut file, app.composer_text().as_bytes())
+        .context("could not write the prompt file")?;
+    drop(file);
+
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_string());
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().unwrap_or("vi");
+    let args: Vec<&str> = parts.collect();
+
+    ratatui::restore();
+    let _ = execute!(io::stdout(), DisableFocusChange, DisableMouseCapture);
+    let status = std::process::Command::new(program)
+        .args(&args)
+        .arg(&path)
+        .status();
+    *terminal = ratatui::init();
+    let _ = execute!(io::stdout(), EnableMouseCapture, EnableFocusChange);
+
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let _ = std::fs::remove_file(&path);
+
+    if let Err(error) = status {
+        app.notice(
+            NoticeKind::Error,
+            format!("Could not open {editor}: {error}"),
+        );
+        return Ok(());
+    }
+    app.set_composer_text(text.trim_end_matches('\n'));
+    app.invalidate();
+    Ok(())
 }

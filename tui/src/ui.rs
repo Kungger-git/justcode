@@ -6,9 +6,7 @@ use ratatui::widgets::{
     Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 
-use crate::app::{
-    App, Connection, Entry, Modal, NoticeKind, SLASH_COMMANDS, ToolCard, Usage, VERSION,
-};
+use crate::app::{App, Connection, Entry, Modal, NoticeKind, ToolCard, Usage, VERSION};
 use crate::theme::Theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -45,6 +43,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if !app.slash_matches().is_empty() {
         draw_slash_popup(frame, app, chunks[2]);
+    } else if app.mention_query().is_some() && !app.mention_matches().is_empty() {
+        draw_mention_popup(frame, app, chunks[2]);
     }
 
     match app.modal.clone() {
@@ -53,6 +53,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Modal::Sessions) => draw_sessions(frame, app),
         Some(Modal::Help) => draw_help(frame, app),
         Some(Modal::Palette) => draw_palette(frame, app),
+        Some(Modal::History) => draw_history(frame, app),
         None => {}
     }
 }
@@ -426,7 +427,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     if area.height == 0 {
         return;
     }
-    let right_width = 52.min(area.width);
+    let right_width = 66.min(area.width);
     let chunks =
         Layout::horizontal([Constraint::Min(10), Constraint::Length(right_width)]).split(area);
 
@@ -437,6 +438,16 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Style::default()
                 .fg(theme.bg)
                 .bg(theme.warn)
+                .add_modifier(Modifier::BOLD),
+        ));
+        left.push(Span::raw(" "));
+    }
+    if app.accept_edits {
+        left.push(Span::styled(
+            " ACCEPT EDITS ",
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.success)
                 .add_modifier(Modifier::BOLD),
         ));
         left.push(Span::raw(" "));
@@ -455,6 +466,13 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         left.push(Span::styled(
             " REASONING ",
             Style::default().fg(theme.bg).bg(theme.accent2),
+        ));
+        left.push(Span::raw(" "));
+    }
+    if let Some(effort) = app.reasoning_effort.as_deref() {
+        left.push(Span::styled(
+            format!(" THINK:{} ", effort.to_ascii_uppercase()),
+            Style::default().fg(theme.bg).bg(theme.accent),
         ));
         left.push(Span::raw(" "));
     }
@@ -487,9 +505,15 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(theme.error),
         ));
     }
+    if let Some(branch) = &app.git_branch {
+        left.push(Span::styled(
+            format!("  {branch}{}", if app.git_dirty { "*" } else { "" }),
+            Style::default().fg(theme.accent2),
+        ));
+    }
     if !app.busy {
         left.push(Span::styled(
-            "   Ctrl+K commands · Ctrl+O models · Ctrl+S sessions",
+            "  Ctrl+K · Ctrl+R · Ctrl+G",
             Style::default().fg(theme.border),
         ));
     }
@@ -551,6 +575,14 @@ fn usage_line(usage: &Usage, theme: Theme) -> Vec<Span<'static>> {
             Style::default().fg(theme.dim),
         ));
     }
+    if usage.cost > 0.0 {
+        let cost = if usage.cost < 0.01 {
+            format!("  ${:.4}", usage.cost)
+        } else {
+            format!("  ${:.2}", usage.cost)
+        };
+        spans.push(Span::styled(cost, Style::default().fg(theme.accent2)));
+    }
     spans
 }
 
@@ -589,7 +621,7 @@ fn draw_slash_popup(frame: &mut Frame, app: &App, area: Rect) {
         0
     };
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, (name, description)) in matches.iter().enumerate().skip(start).take(max_items) {
+    for (index, item) in matches.iter().enumerate().skip(start).take(max_items) {
         let selected = index == app.slash_index.min(matches.len().saturating_sub(1));
         let style = if selected {
             Style::default().fg(theme.bg).bg(theme.accent)
@@ -597,7 +629,7 @@ fn draw_slash_popup(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(theme.fg)
         };
         let mut spans = vec![Span::styled(
-            format!(" {name:<12} "),
+            format!(" {:<16} ", item.name),
             style.add_modifier(if selected {
                 Modifier::BOLD
             } else {
@@ -605,7 +637,7 @@ fn draw_slash_popup(frame: &mut Frame, app: &App, area: Rect) {
             }),
         )];
         spans.push(Span::styled(
-            description.to_string(),
+            item.description.clone(),
             if selected {
                 Style::default().fg(theme.bg).bg(theme.accent)
             } else {
@@ -618,6 +650,59 @@ fn draw_slash_popup(frame: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(lines)
             .style(Style::default().bg(theme.panel))
             .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+fn draw_mention_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let matches = app.mention_matches();
+    if matches.is_empty() {
+        return;
+    }
+    let theme = app.theme;
+    let height = (matches.len() as u16 + 2)
+        .min(area.height.saturating_sub(2).max(3))
+        .min(12);
+    let width = 72.min(area.width.saturating_sub(4)).max(24);
+    let popup = Rect {
+        x: area.x + 2,
+        y: area.y + area.height.saturating_sub(height),
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.border))
+        .title(Line::from(Span::styled(
+            " files ",
+            Style::default().fg(theme.dim),
+        )))
+        .style(Style::default().bg(theme.panel));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let max_items = inner.height as usize;
+    let start = if app.mention_index >= max_items {
+        app.mention_index + 1 - max_items
+    } else {
+        0
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (index, file) in matches.iter().enumerate().skip(start).take(max_items) {
+        let selected = index == app.mention_index.min(matches.len().saturating_sub(1));
+        let style = if selected {
+            Style::default().fg(theme.bg).bg(theme.accent)
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if selected { " ▸ " } else { "   " }, style),
+            Span::styled(file.clone(), style.add_modifier(Modifier::BOLD)),
+        ]));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme.panel)),
         inner,
     );
 }
@@ -879,17 +964,66 @@ fn draw_sessions(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
 }
 
+fn draw_history(frame: &mut Frame, app: &App) {
+    let theme = app.theme;
+    let area = modal_area(frame, 88, 22);
+    frame.render_widget(Clear, area);
+    let block = modal_block(
+        theme,
+        "history",
+        "type filter · Enter insert · ↑↓ move · Esc close",
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let matches = app.history_matches();
+    let mut lines: Vec<Line<'static>> = vec![Line::from(vec![
+        Span::styled("  search  ", Style::default().fg(theme.dim)),
+        Span::styled(app.history_query.clone(), Style::default().fg(theme.accent)),
+        Span::styled("▊", Style::default().fg(theme.accent)),
+    ])];
+    if matches.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  No matching prompts.",
+            Style::default().fg(theme.dim),
+        )));
+    }
+    let max_items = inner.height.saturating_sub(2) as usize;
+    let start = if app.history_index >= max_items {
+        app.history_index + 1 - max_items
+    } else {
+        0
+    };
+    for (position, index) in matches.iter().enumerate().skip(start).take(max_items) {
+        let Some(text) = app.history.get(*index) else {
+            continue;
+        };
+        let selected = position == app.history_index.min(matches.len().saturating_sub(1));
+        let style = if selected {
+            Style::default().fg(theme.bg).bg(theme.accent)
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if selected { " ▸ " } else { "   " }, style),
+            Span::styled(first_line(text, 90), style),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
+}
+
 fn draw_palette(frame: &mut Frame, app: &App) {
     let theme = app.theme;
-    let height = (SLASH_COMMANDS.len() as u16 + 2).min(30);
-    let area = modal_area(frame, 72, height);
+    let commands = app.all_commands();
+    let height = (commands.len() as u16 + 2).min(30);
+    let area = modal_area(frame, 76, height);
     frame.render_widget(Clear, area);
     let block = modal_block(theme, "commands", "Enter run · ↑↓ move · Esc close");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, (name, description)) in SLASH_COMMANDS.iter().enumerate() {
+    for (index, item) in commands.iter().enumerate() {
         let selected = index == app.palette_index;
         let style = if selected {
             Style::default().fg(theme.bg).bg(theme.accent)
@@ -902,8 +1036,11 @@ fn draw_palette(frame: &mut Frame, app: &App) {
             Style::default().fg(theme.dim)
         };
         lines.push(Line::from(vec![
-            Span::styled(format!(" {name:<14} "), style.add_modifier(Modifier::BOLD)),
-            Span::styled(description.to_string(), dim),
+            Span::styled(
+                format!(" {:<18} ", item.name),
+                style.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(item.description.clone(), dim),
         ]));
     }
     frame.render_widget(
@@ -916,7 +1053,7 @@ fn draw_palette(frame: &mut Frame, app: &App) {
 
 fn draw_help(frame: &mut Frame, app: &App) {
     let theme = app.theme;
-    let area = modal_area(frame, 78, 30);
+    let area = modal_area(frame, 82, 36);
     frame.render_widget(Clear, area);
     let block = modal_block(theme, "help", "Esc close");
     let inner = block.inner(area);
@@ -946,12 +1083,24 @@ fn draw_help(frame: &mut Frame, app: &App) {
     key(&mut lines, "Ctrl+Q", "quit justcode");
     key(&mut lines, "Ctrl+K", "command palette");
     key(&mut lines, "Ctrl+O / Ctrl+S", "models / sessions");
+    key(&mut lines, "Ctrl+R", "search prompt history");
+    key(&mut lines, "Ctrl+G", "edit the prompt in $EDITOR");
+    key(
+        &mut lines,
+        "Shift+Tab",
+        "cycle default / accept-edits / plan",
+    );
     key(&mut lines, "Ctrl+P", "toggle plan mode");
-    key(&mut lines, "Ctrl+R", "toggle reasoning display");
+    key(&mut lines, "Ctrl+Y", "toggle reasoning display");
     key(&mut lines, "Ctrl+T", "cycle colour theme");
     key(&mut lines, "Ctrl+L", "clear the transcript");
     key(&mut lines, "Ctrl+E", "expand the most recent tool output");
     key(&mut lines, "PageUp / PageDown", "scroll the transcript");
+    lines.push(Line::from(""));
+    section(&mut lines, "Composer");
+    key(&mut lines, "/", "commands and custom commands");
+    key(&mut lines, "@", "attach a file by name");
+    key(&mut lines, "!", "run a shell command directly");
     lines.push(Line::from(""));
     section(&mut lines, "Connection");
     lines.push(Line::from(vec![

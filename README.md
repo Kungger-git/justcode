@@ -21,8 +21,10 @@ justcode --cli "fix the failing test"
 
 - Full-screen ratatui interface: header, scrollable transcript with Markdown, tool cards
   with inline diffs, auto-growing composer, status bar, and modal dialogs.
+- Composer conveniences: `@file` attachments with fuzzy completion, `!command` shell mode,
+  reverse history search, `$EDITOR` integration, and Markdown slash commands.
 - Streaming responses, reasoning display, tool calling, permission prompts, sessions,
-  context compaction, and plan mode.
+  context compaction, and plan/accept-edits modes.
 - Automatic model fallback: when the active model is rate-limited or missing, justcode
   moves to another configured or free model without duplicating output.
 - OpenRouter defaults: `deepseek/deepseek-v4.1-flash-1017` plus free fallbacks, with the API
@@ -172,15 +174,46 @@ in the background; the connection dot in the header turns green when `/models` r
 | `Ctrl+Q` | quit |
 | `Ctrl+K` | command palette |
 | `Ctrl+O` / `Ctrl+S` | model picker / session picker |
+| `Ctrl+R` | search prompt history |
+| `Ctrl+G` | edit the prompt in `$VISUAL` / `$EDITOR` |
+| `Shift+Tab` | cycle default → accept-edits → plan |
 | `Ctrl+P` | toggle plan mode |
-| `Ctrl+R` | toggle reasoning display |
+| `Ctrl+Y` | toggle reasoning display |
 | `Ctrl+T` | cycle colour themes |
 | `Ctrl+L` | clear the transcript |
 | `Ctrl+E` | expand the most recent tool output |
 | `PageUp` / `PageDown`, mouse wheel | scroll the transcript |
 
-Type `/` to open the slash-command popup. Permission dialogs preview the exact file diff
-or shell command and offer allow once, allow for the session, or deny.
+Type `/` to open the slash-command popup, `@` to attach a workspace file, or `!` to run a
+shell command directly. Permission dialogs preview the exact file diff or shell command and
+offer allow once, allow for the session, or deny. When a turn finishes while the terminal is
+unfocused, justcode sends a desktop notification (`notify-send`, with an OSC fallback).
+
+The status bar shows the current mode (`PLAN`, `ACCEPT EDITS`, `YOLO`, reasoning effort), the
+git branch with `*` when tracked files have changes, and an estimated session cost when
+`pricing` is configured.
+
+### Custom commands
+
+Markdown files under `~/.config/justcode/commands/` or `./.justcode/commands/` become slash
+commands. Nested folders become names such as `/team/review`.
+
+```markdown
+---
+description: Review a change for bugs and missing tests
+model: deepseek/deepseek-v4.1-flash-1017
+---
+
+Review $ARGUMENTS. Report bugs first, then missing tests.
+```
+
+`$ARGUMENTS`, `$1`…`$9`, and `$@` are replaced; if the template contains no placeholder the
+arguments are appended. `model` is optional: when present, that command runs with the named
+model and then returns to the previous one. Project commands shadow global commands with the
+same name. Use `/commands` to list what was discovered.
+
+`@path` mentions attach the file's contents to the prompt (up to 64 KiB per file and 192 KiB
+total, workspace only). The `@` popup ranks files with a fuzzy match.
 
 | | |
 | --- | --- |
@@ -209,11 +242,12 @@ justcode --cli -p "summarize src"      # print mode: answer on stdout, progress 
 justcode --cli -c                      # continue the latest session in this directory
 justcode --cli --resume ses_abc123     # resume a specific session
 justcode --cli --plan "refactor?"      # start read-only
+justcode --cli --accept-edits "fix it" # auto-approve file writes
 justcode --cli -y "format the repo"    # auto-approve tools (careful)
 ```
 
-Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--list`,
-`-h/--help`, `-v/--version`.
+Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--accept-edits`,
+`--list`, `-h/--help`, `-v/--version`.
 
 ### Slash commands
 
@@ -227,6 +261,8 @@ Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--list`,
 | `/sessions` | list saved sessions |
 | `/resume <id>` | switch to a saved session |
 | `/plan` | toggle read-only plan mode |
+| `/mode [name]` | set `default`, `accept-edits`, or `plan` |
+| `/commands` | list custom Markdown commands |
 | `/cost` | token totals and estimated context |
 | `/init` | generate a `JUSTCODE.md` for this repository |
 | `/tools` | list tools and their permission modes |
@@ -238,7 +274,9 @@ Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--list`,
 | `/exit` | quit |
 
 In the CLI, `Ctrl+C` cancels the running request; press it twice at the prompt to exit.
-Multi-line input: end a line with `\`.
+Multi-line input: end a line with `\`. Prefix a line with `!` to run a shell command, and
+use `@path` to attach a file. `Ctrl+R` at the prompt opens readline's history search.
+Custom commands discovered from the same directories work as `/name arguments`.
 
 ## Tools and permissions
 
@@ -255,7 +293,9 @@ Multi-line input: end a line with `\`.
 | `todo` | keep a short task list | allow |
 
 When a tool needs approval you can allow it once, allow it for the session, or deny it.
-`--yolo` (or `/yolo`) skips prompts. Plan mode blocks every non-read-only tool.
+`--yolo` (or `/yolo`) skips prompts. Accept-edits mode (`--accept-edits`, `/mode
+accept-edits`, or `Shift+Tab`) auto-approves `write`, `edit`, and `multiedit` while still
+asking for `bash`. Plan mode blocks every non-read-only tool.
 
 ## Configuration
 
@@ -279,6 +319,7 @@ When a tool needs approval you can allow it once, allow it for the session, or d
     "baidu/ernie-5.5-flash-preview:free"
   ],
   "autoFallback": true,
+  "pricing": { "input": 0.02, "output": 0.2 },
   "fallbacks": [
     {
       "model": "qwen2.5-coder:14b",
@@ -313,6 +354,10 @@ omitted values inherit the primary endpoint and its context window. `--fallback-
 adds models on the primary endpoint, while `--no-auto-fallback` disables free-model
 discovery. Discovered models update the compaction threshold from their advertised context
 window.
+
+`pricing` is optional. It records token prices per million tokens purely so the status bar
+can show an estimated session cost; no accounting or enforcement is attached to it. Omit
+`pricing` (or set it to `null`) when the endpoint's prices are unknown.
 
 Project instructions are read automatically from `JUSTCODE.md`, `AGENTS.md`, or
 `.justcode/instructions.md` in the working directory and its parents.
@@ -363,7 +408,10 @@ src/dotenv.ts       reads ~/.env and ./.env without touching process.env
 src/agent.ts        the tool loop: stream -> tool calls -> results -> repeat
 src/provider.ts     OpenAI-compatible SSE client, retries, 429 handling
 src/session.ts      conversation state, SQLite persistence, auto-compaction
-src/permissions.ts  allow / ask / deny policy and plan mode
+src/permissions.ts  allow / ask / deny policy, accept-edits, and plan mode
+src/commands.ts     custom Markdown slash commands
+src/mentions.ts     @file attachment expansion and the fuzzy file list
+src/git.ts          branch and dirty-state lookup for the status bar
 src/tools/          read, write, edit, multiedit, bash, grep, glob, ls, todo
 ```
 

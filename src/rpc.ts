@@ -2,14 +2,25 @@ import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Agent } from "./agent.ts";
 import type { AgentUI, PermissionAnswer } from "./agent.ts";
-import { VERSION, applyOpenRouterKey, loadConfig } from "./config.ts";
-import type { Config } from "./config.ts";
+import { discoverCommands, expandCommand, findCommand } from "./commands.ts";
+import {
+  REASONING_EFFORTS,
+  VERSION,
+  applyOpenRouterKey,
+  estimateCost,
+  loadConfig,
+  parseReasoningEffort,
+} from "./config.ts";
+import type { Config, ReasoningEffort } from "./config.ts";
 import { diffLines } from "./diff.ts";
 import { ProviderError, isAbortError } from "./errors.ts";
+import { readGitInfo } from "./git.ts";
 import { generateInstructions } from "./init.ts";
+import { expandMentions, listFiles } from "./mentions.ts";
 import { PermissionManager } from "./permissions.ts";
 import { createProvider } from "./provider.ts";
 import { Session } from "./session.ts";
+import { bashTool } from "./tools/bash.ts";
 import { applyEdit } from "./tools/edit.ts";
 import { createTools } from "./tools/index.ts";
 import type { Tool } from "./tools/index.ts";
@@ -25,7 +36,9 @@ interface RpcArgs {
   autoFallback: boolean | undefined;
   yolo: boolean;
   plan: boolean;
+  acceptEdits: boolean;
   reasoning: boolean;
+  reasoningEffort: ReasoningEffort | undefined;
   resume: string | true | undefined;
   continueSession: boolean;
 }
@@ -40,7 +53,9 @@ function parseArgs(argv: string[]): RpcArgs {
     autoFallback: undefined,
     yolo: false,
     plan: false,
+    acceptEdits: false,
     reasoning: false,
+    reasoningEffort: undefined,
     resume: undefined,
     continueSession: false,
   };
@@ -91,9 +106,21 @@ function parseArgs(argv: string[]): RpcArgs {
       case "--plan":
         args.plan = true;
         break;
+      case "--accept-edits":
+        args.acceptEdits = true;
+        break;
       case "--reasoning":
         args.reasoning = true;
         break;
+      case "--reasoning-effort":
+      case "--think": {
+        const value = argv[++i];
+        if (value) {
+          const effort = parseReasoningEffort(value);
+          if (effort) args.reasoningEffort = effort;
+        }
+        break;
+      }
       case "--resume": {
         const next = argv[i + 1];
         if (next && !next.startsWith("-")) {
@@ -324,12 +351,13 @@ if (args.fallbackModels.length > 0) config.fallbackModels = args.fallbackModels;
 if (args.autoFallback !== undefined) config.autoFallback = args.autoFallback;
 if (args.yolo) config.yolo = true;
 if (args.reasoning) config.showReasoning = true;
+if (args.reasoningEffort !== undefined) config.reasoningEffort = args.reasoningEffort;
 applyOpenRouterKey(config, { cwd });
 
 const provider = createProvider(config);
 
 const tools: Tool[] = createTools();
-const permissions = new PermissionManager(config, args.plan);
+const permissions = new PermissionManager(config, args.plan, args.acceptEdits);
 const ui = new RpcUI(cwd, config);
 
 let session: Session;
@@ -387,6 +415,11 @@ function sessionValue(): Record<string, unknown> {
   };
 }
 
+function gitFields(): Record<string, unknown> {
+  const info = readGitInfo(cwd);
+  return { git_branch: info.branch ?? null, git_dirty: info.dirty };
+}
+
 function stateValue(): Record<string, unknown> {
   return {
     session: sessionValue(),
@@ -394,8 +427,12 @@ function stateValue(): Record<string, unknown> {
     endpoint: config.baseUrl,
     api_key: Boolean(config.apiKey),
     plan: permissions.isPlanMode(),
+    accept_edits: permissions.isAcceptEdits(),
+    mode: permissions.mode(),
     yolo: config.yolo,
     reasoning: config.showReasoning,
+    reasoning_effort: config.reasoningEffort ?? null,
+    ...gitFields(),
   };
 }
 
@@ -411,6 +448,7 @@ function emitUsage(): void {
     estimated: session.estimatedTokens(),
     context_window: config.contextWindow,
     messages: session.messages.length,
+    cost: estimateCost(config, session.inputTokens, session.outputTokens) ?? 0,
   });
 }
 
@@ -438,14 +476,19 @@ emit({
   connected: false,
   session: sessionValue(),
   plan: permissions.isPlanMode(),
+  accept_edits: permissions.isAcceptEdits(),
+  mode: permissions.mode(),
   yolo: config.yolo,
   reasoning: config.showReasoning,
+  reasoning_effort: config.reasoningEffort ?? null,
+  ...gitFields(),
 });
 
 emitHistory();
 
 let currentController: AbortController | undefined;
 let running = false;
+let commandQueue: Promise<void> = Promise.resolve();
 
 async function runPrompt(text: string): Promise<void> {
   if (running) {
@@ -457,7 +500,7 @@ async function runPrompt(text: string): Promise<void> {
   currentController = controller;
   emit({ type: "turn_start" });
   try {
-    await agent.run(text, controller.signal);
+    await agent.run(expandMentions(text, cwd), controller.signal);
     emit({ type: "turn_end", cancelled: false });
   } catch (error) {
     if (isAbortError(error)) {
@@ -580,6 +623,15 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         emitState();
         ok({ plan: permissions.isPlanMode() });
         break;
+      case "mode.set": {
+        const mode = stringArg(commandArgs, "mode").trim();
+        if (!permissions.setMode(mode)) {
+          throw new Error(`Unknown mode "${mode}". Use default, accept-edits, or plan.`);
+        }
+        emitState();
+        ok({ mode: permissions.mode() });
+        break;
+      }
       case "yolo.set":
         config.yolo = commandArgs.enabled === true;
         emitState();
@@ -590,6 +642,32 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         emitState();
         ok({ reasoning: config.showReasoning });
         break;
+      case "reasoning.effort": {
+        const raw = commandArgs.effort;
+        let effort: ReasoningEffort | undefined;
+        if (raw === null || raw === undefined) {
+          effort = undefined;
+        } else if (typeof raw === "string") {
+          const normalized = raw.trim().toLowerCase();
+          if (normalized === "" || normalized === "auto" || normalized === "default") {
+            effort = undefined;
+          } else {
+            effort = parseReasoningEffort(normalized);
+            if (!effort) {
+              throw new Error(
+                `Invalid reasoning effort "${raw}". Use ${REASONING_EFFORTS.join(", ")} (or off).`,
+              );
+            }
+          }
+        } else {
+          throw new Error("effort must be a string or null.");
+        }
+        config.reasoningEffort = effort;
+        provider.setReasoningEffort(effort);
+        emitState();
+        ok({ reasoning_effort: effort ?? null });
+        break;
+      }
       case "cost.get":
         ok({
           session: sessionValue(),
@@ -597,6 +675,7 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
           input_tokens: session.inputTokens,
           output_tokens: session.outputTokens,
           context_window: config.contextWindow,
+          cost: estimateCost(config, session.inputTokens, session.outputTokens) ?? 0,
         });
         break;
       case "tools.list":
@@ -609,6 +688,52 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
           })),
         );
         break;
+      case "commands.list":
+        ok(
+          discoverCommands(cwd).map((command) => ({
+            name: command.name,
+            description: command.description,
+            source: command.source,
+          })),
+        );
+        break;
+      case "custom.run": {
+        const name = stringArg(commandArgs, "name").trim();
+        const command = findCommand(discoverCommands(cwd), name);
+        if (!command) throw new Error(`Unknown command: ${name}`);
+        const prompt = expandCommand(command, stringArg(commandArgs, "arguments"));
+        emit({ type: "notice", text: `Ran /${command.name}.` });
+        ok({ name: command.name });
+        const previousModel = command.model ? config.model : undefined;
+        if (command.model) agent.setModel(command.model);
+        void runPrompt(prompt).finally(() => {
+          if (previousModel) {
+            agent.setModel(previousModel);
+            emitState();
+          }
+        });
+        break;
+      }
+      case "files.list": {
+        const query = stringArg(commandArgs, "query");
+        ok(listFiles(cwd, query));
+        break;
+      }
+      case "shell.run": {
+        const command = stringArg(commandArgs, "command").trim();
+        if (!command) throw new Error("command is required.");
+        if (permissions.isPlanMode()) {
+          throw new Error("Plan mode is read-only. Switch modes to run shell commands.");
+        }
+        if (permissions.decide("bash", false) === "deny") {
+          throw new Error('Permission for "bash" is set to deny.');
+        }
+        const started = Date.now();
+        const output = await bashTool.execute({ command }, { cwd, config });
+        ok({ output, duration_ms: Date.now() - started });
+        emitState();
+        break;
+      }
       case "connection.check":
         await checkConnection();
         ok({ checked: true });
@@ -676,7 +801,7 @@ async function handleLine(line: string): Promise<void> {
       ui.denyAll();
       break;
     case "command":
-      void handleCommand(message);
+      commandQueue = commandQueue.then(() => handleCommand(message));
       break;
     case "state":
       emitState();

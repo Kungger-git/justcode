@@ -5,6 +5,27 @@ import { loadDotEnv } from "./dotenv.ts";
 
 export type PermissionMode = "allow" | "ask" | "deny";
 
+/** Reasoning effort levels understood by OpenAI-compatible providers. */
+export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "max"] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+export function isReasoningEffort(value: string): value is ReasoningEffort {
+  return (REASONING_EFFORTS as readonly string[]).includes(value);
+}
+
+/** Accept "off" as an alias for "none". Returns undefined for anything else. */
+export function parseReasoningEffort(value: string): ReasoningEffort | undefined {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "off") return "none";
+  return isReasoningEffort(normalized) ? normalized : undefined;
+}
+
+/** Optional per-million-token prices, used only to estimate session cost. */
+export interface Pricing {
+  input: number;
+  output: number;
+}
+
 /** A model to try when the active model is unavailable. */
 export interface FallbackTarget {
   model: string;
@@ -29,7 +50,7 @@ export interface Config {
   yolo: boolean;
   allowOutsideWorkspace: boolean;
   showReasoning: boolean;
-  reasoningEffort: "low" | "high" | "max" | undefined;
+  reasoningEffort: ReasoningEffort | undefined;
   permissions: Record<string, PermissionMode>;
   /** Models to try, in order, on the same endpoint as the active model. */
   fallbackModels: string[];
@@ -37,9 +58,11 @@ export interface Config {
   fallbacks: FallbackTarget[];
   /** Also try other free models advertised by the current endpoint. */
   autoFallback: boolean;
+  /** Optional token prices for the status line. Purely informational. */
+  pricing?: Pricing;
 }
 
-export const DEFAULT_MODEL = "particle-ai/particle-1:free";
+export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
 export const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
 export const DEFAULT_FALLBACK_MODELS = [
   "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -109,6 +132,19 @@ export function defaultConfig(): Config {
     fallbacks: [],
     autoFallback: true,
   };
+}
+
+/** Estimate a session cost when the user configured token pricing. */
+export function estimateCost(
+  config: Config,
+  inputTokens: number,
+  outputTokens: number,
+): number | undefined {
+  if (!config.pricing) return undefined;
+  const cost =
+    (inputTokens / 1_000_000) * config.pricing.input +
+    (outputTokens / 1_000_000) * config.pricing.output;
+  return Number.isFinite(cost) && cost > 0 ? cost : undefined;
 }
 
 /** True when the endpoint is OpenRouter, where `OPENROUTER_KEY` may supply the key. */
@@ -249,6 +285,40 @@ function merge(base: Config, override: Record<string, unknown>): Config {
       next.autoFallback = value;
       continue;
     }
+    if (key === "pricing") {
+      if (value === null) {
+        next.pricing = undefined;
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("pricing must be an object with input and output prices.");
+      }
+      const item = value as Record<string, unknown>;
+      const price = (name: "input" | "output"): number => {
+        const raw = item[name];
+        if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+          throw new Error(`pricing.${name} must be a non-negative number (per million tokens).`);
+        }
+        return raw;
+      };
+      next.pricing = { input: price("input"), output: price("output") };
+      continue;
+    }
+    if (key === "reasoningEffort") {
+      if (value === null || value === "") {
+        next.reasoningEffort = undefined;
+        continue;
+      }
+      if (typeof value !== "string") throw new Error("reasoningEffort must be a string.");
+      const effort = parseReasoningEffort(value);
+      if (!effort) {
+        throw new Error(
+          `Invalid reasoningEffort "${value}". Use ${REASONING_EFFORTS.join(", ")} (or off).`,
+        );
+      }
+      next.reasoningEffort = effort;
+      continue;
+    }
     if (key in next) {
       (next as unknown as Record<string, unknown>)[key] = value;
     }
@@ -293,6 +363,16 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): Config
     config.yolo = true;
   }
   if (lookup("JUSTCODE_SHOW_REASONING") === "1") config.showReasoning = true;
+  const reasoningEffort = lookup("JUSTCODE_REASONING_EFFORT");
+  if (reasoningEffort && reasoningEffort.trim().length > 0) {
+    const effort = parseReasoningEffort(reasoningEffort);
+    if (!effort) {
+      throw new Error(
+        `JUSTCODE_REASONING_EFFORT must be one of ${REASONING_EFFORTS.join(", ")} (or off).`,
+      );
+    }
+    config.reasoningEffort = effort;
+  }
   const fallbackModels = lookup("JUSTCODE_FALLBACK_MODELS");
   if (fallbackModels) {
     config.fallbackModels = fallbackModels

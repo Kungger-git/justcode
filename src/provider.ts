@@ -1,6 +1,6 @@
 import { ProviderError, formatDuration, isAbortError, providerErrorFromResponse } from "./errors.ts";
 import { isOpenRouter } from "./config.ts";
-import type { Config, FallbackTarget } from "./config.ts";
+import type { Config, FallbackTarget, ReasoningEffort } from "./config.ts";
 import type { ChatMessage, StreamResult, ToolCall, ToolSchema, Usage } from "./types.ts";
 
 export interface ProviderOptions {
@@ -11,7 +11,7 @@ export interface ProviderOptions {
   maxTokens: number;
   temperature: number;
   maxRetries: number;
-  reasoningEffort?: "low" | "high" | "max" | undefined;
+  reasoningEffort?: ReasoningEffort | undefined;
 }
 
 export interface StreamRequest {
@@ -79,6 +79,11 @@ export class Provider {
   /** Keep the active model in sync with the rest of the app. */
   setModel(model: string): void {
     this.options.model = model;
+  }
+
+  /** Change how much reasoning the model is asked to produce, if supported. */
+  setReasoningEffort(effort: ReasoningEffort | undefined): void {
+    this.options.reasoningEffort = effort;
   }
 
   private body(request: StreamRequest, stream: boolean): Record<string, unknown> {
@@ -478,6 +483,11 @@ export class FallbackProvider extends Provider {
     this.active = 0;
     this.options.model = model;
     this.discovered = false;
+  }
+
+  override setReasoningEffort(effort: ReasoningEffort | undefined): void {
+    super.setReasoningEffort(effort);
+    this.base.reasoningEffort = effort;
   }
 
   override async stream(request: StreamRequest): Promise<StreamResult> {

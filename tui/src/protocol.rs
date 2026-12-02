@@ -53,9 +53,17 @@ pub enum Event {
         #[serde(default)]
         plan: bool,
         #[serde(default)]
+        accept_edits: bool,
+        #[serde(default)]
         yolo: bool,
         #[serde(default)]
         reasoning: bool,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+        #[serde(default)]
+        git_branch: Option<String>,
+        #[serde(default)]
+        git_dirty: bool,
     },
     Text {
         text: String,
@@ -102,6 +110,8 @@ pub enum Event {
         context_window: u64,
         #[serde(default)]
         messages: u64,
+        #[serde(default)]
+        cost: f64,
     },
     Status {
         #[serde(default)]
@@ -132,9 +142,17 @@ pub enum Event {
         #[serde(default)]
         plan: bool,
         #[serde(default)]
+        accept_edits: bool,
+        #[serde(default)]
         yolo: bool,
         #[serde(default)]
         reasoning: bool,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+        #[serde(default)]
+        git_branch: Option<String>,
+        #[serde(default)]
+        git_dirty: bool,
     },
     Connection {
         #[serde(default)]
@@ -226,5 +244,34 @@ mod tests {
             serde_json::from_str(r#"{"type":"usage","estimated":100,"context_window":1000}"#)
                 .unwrap();
         assert!(matches!(usage, Event::Usage { estimated: 100, .. }));
+    }
+
+    #[test]
+    fn parses_mode_git_and_cost_state() {
+        let state: Event = serde_json::from_str(
+            r#"{"type":"state","model":"m","accept_edits":true,"mode":"acceptEdits","reasoning_effort":"high","git_branch":"main","git_dirty":true}"#,
+        )
+        .unwrap();
+        match state {
+            Event::State {
+                accept_edits,
+                reasoning_effort,
+                git_branch,
+                git_dirty,
+                ..
+            } => {
+                assert!(accept_edits);
+                assert_eq!(reasoning_effort.as_deref(), Some("high"));
+                assert_eq!(git_branch.as_deref(), Some("main"));
+                assert!(git_dirty);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let usage: Event = serde_json::from_str(
+            r#"{"type":"usage","estimated":100,"context_window":1000,"cost":0.25}"#,
+        )
+        .unwrap();
+        assert!(matches!(usage, Event::Usage { cost, .. } if (cost - 0.25).abs() < f64::EPSILON));
     }
 }

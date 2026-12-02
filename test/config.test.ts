@@ -159,6 +159,30 @@ test("recognises OpenRouter hosts", () => {
   assert.equal(isOpenRouter("not a url"), false);
 });
 
+test("JUSTCODE_REASONING_EFFORT sets and validates the effort", () => {
+  const { home, cwd } = setup();
+
+  const high = loadConfig(cwd, { home, env: { JUSTCODE_REASONING_EFFORT: "max" } });
+  assert.equal(high.reasoningEffort, "max");
+
+  const off = loadConfig(cwd, { home, env: { JUSTCODE_REASONING_EFFORT: "off" } });
+  assert.equal(off.reasoningEffort, "none");
+
+  assert.throws(
+    () => loadConfig(cwd, { home, env: { JUSTCODE_REASONING_EFFORT: "turbo" } }),
+    /JUSTCODE_REASONING_EFFORT/,
+  );
+});
+
+test("config reasoningEffort is validated", () => {
+  const { home, cwd } = setup();
+  write(path.join(cwd, "justcode.json"), JSON.stringify({ reasoningEffort: "medium" }));
+  assert.equal(loadConfig(cwd, { home, env: {} }).reasoningEffort, "medium");
+
+  write(path.join(cwd, "justcode.json"), JSON.stringify({ reasoningEffort: "turbo" }));
+  assert.throws(() => loadConfig(cwd, { home, env: {} }), /Invalid reasoningEffort/);
+});
+
 test("parses .env quoting, export, and comments", () => {
   const { cwd } = setup();
   const file = path.join(cwd, ".env");

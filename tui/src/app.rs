@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Write;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::Style;
@@ -20,8 +21,14 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/models", "List models advertised by the endpoint"),
     ("/sessions", "Browse and resume saved sessions"),
     ("/plan", "Toggle plan mode (no writes, no commands)"),
+    ("/mode", "Set default, accept-edits, or plan mode"),
+    ("/commands", "List custom Markdown commands"),
     ("/yolo", "Toggle auto-approving every tool call"),
     ("/reasoning", "Show or hide model reasoning"),
+    (
+        "/think",
+        "Set reasoning effort (off, low, medium, high, max)",
+    ),
     ("/cost", "Show token totals and context usage"),
     ("/tools", "Show available tools and their permissions"),
     ("/connection", "Re-check the model endpoint"),
@@ -29,6 +36,21 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/theme", "Cycle through colour themes"),
     ("/quit", "Exit justcode"),
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandItem {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomCommandInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Connection {
@@ -84,6 +106,7 @@ pub struct Usage {
     pub estimated: u64,
     pub context_window: u64,
     pub messages: u64,
+    pub cost: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,6 +146,10 @@ pub enum RequestKind {
     Sessions,
     Tools,
     Cost,
+    Commands,
+    Files,
+    Shell(usize),
+    Custom,
     Plain,
 }
 
@@ -133,6 +160,7 @@ pub enum Modal {
     Sessions,
     Help,
     Palette,
+    History,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +168,7 @@ pub enum Action {
     None,
     Prompt(String),
     Cancel,
+    ExternalEditor,
     Permission {
         id: String,
         answer: String,
@@ -159,8 +188,12 @@ pub struct App {
     pub model: String,
     pub api_key: bool,
     pub plan: bool,
+    pub accept_edits: bool,
     pub yolo: bool,
     pub reasoning: bool,
+    pub reasoning_effort: Option<String>,
+    pub git_branch: Option<String>,
+    pub git_dirty: bool,
     pub connection: Connection,
     pub connection_note: Option<String>,
     pub session: SessionInfo,
@@ -180,12 +213,20 @@ pub struct App {
     pub modal: Option<Modal>,
     pub models: Vec<ModelInfo>,
     pub sessions: Vec<SessionSummary>,
+    pub commands: Vec<CustomCommandInfo>,
+    pub files: Vec<String>,
+    pub files_loading: bool,
+    pub files_loaded: bool,
     pub models_loading: bool,
     pub sessions_loading: bool,
     pub model_index: usize,
     pub session_index: usize,
     pub palette_index: usize,
     pub slash_index: usize,
+    pub mention_index: usize,
+    pub history_query: String,
+    pub history_index: usize,
+    pub focused: bool,
     pending_requests: HashMap<String, RequestKind>,
     next_request: u64,
     pub scroll: u16,
@@ -208,8 +249,12 @@ impl App {
             model: String::new(),
             api_key: false,
             plan: false,
+            accept_edits: false,
             yolo: false,
             reasoning: false,
+            reasoning_effort: None,
+            git_branch: None,
+            git_dirty: false,
             connection: Connection::Checking,
             connection_note: None,
             session: SessionInfo::default(),
@@ -229,12 +274,20 @@ impl App {
             modal: None,
             models: Vec::new(),
             sessions: Vec::new(),
+            commands: Vec::new(),
+            files: Vec::new(),
+            files_loading: false,
+            files_loaded: false,
             models_loading: false,
             sessions_loading: false,
             model_index: 0,
             session_index: 0,
             palette_index: 0,
             slash_index: 0,
+            mention_index: 0,
+            history_query: String::new(),
+            history_index: 0,
+            focused: true,
             pending_requests: HashMap::new(),
             next_request: 0,
             scroll: 0,
@@ -259,7 +312,7 @@ impl App {
                     Style::default().fg(theme.dim),
                 )])),
         );
-        composer.set_placeholder_text("Ask anything, or type / for commands");
+        composer.set_placeholder_text("Ask anything · / commands · @ files · ! shell");
         composer.set_placeholder_style(Style::default().fg(theme.dim));
         composer.set_cursor_style(Style::default().fg(theme.bg).bg(theme.accent));
         composer.set_style(Style::default().fg(theme.fg));
@@ -298,16 +351,103 @@ impl App {
         self.composer_text().trim().is_empty()
     }
 
-    pub fn slash_matches(&self) -> Vec<&'static (&'static str, &'static str)> {
+    pub fn all_commands(&self) -> Vec<CommandItem> {
+        let mut items: Vec<CommandItem> = SLASH_COMMANDS
+            .iter()
+            .map(|(name, description)| CommandItem {
+                name: (*name).to_string(),
+                description: (*description).to_string(),
+            })
+            .collect();
+        for command in &self.commands {
+            items.push(CommandItem {
+                name: format!("/{}", command.name),
+                description: if command.description.trim().is_empty() {
+                    format!("custom command ({})", command.source)
+                } else {
+                    command.description.clone()
+                },
+            });
+        }
+        items
+    }
+
+    pub fn slash_matches(&self) -> Vec<CommandItem> {
         let text = self.composer_text();
         if !text.starts_with('/') || text.contains(char::is_whitespace) {
             return Vec::new();
         }
         let query = text.to_ascii_lowercase();
-        SLASH_COMMANDS
-            .iter()
-            .filter(|(name, _)| name.starts_with(query.as_str()))
+        self.all_commands()
+            .into_iter()
+            .filter(|item| item.name.starts_with(query.as_str()))
             .collect()
+    }
+
+    /// The `@file` token currently being typed, if any.
+    pub fn mention_query(&self) -> Option<String> {
+        let text = self.composer_text();
+        let last = text.split(char::is_whitespace).next_back().unwrap_or("");
+        last.strip_prefix('@').map(|query| query.to_string())
+    }
+
+    pub fn mention_matches(&self) -> Vec<String> {
+        let Some(query) = self.mention_query() else {
+            return Vec::new();
+        };
+        if self.files.is_empty() {
+            return Vec::new();
+        }
+        let query = query.to_ascii_lowercase();
+        let mut scored: Vec<(i32, &str)> = self
+            .files
+            .iter()
+            .filter_map(|file| {
+                fuzzy_score(&file.to_ascii_lowercase(), &query).map(|score| (score, file.as_str()))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        scored
+            .into_iter()
+            .take(10)
+            .map(|(_, file)| file.to_string())
+            .collect()
+    }
+
+    fn complete_mention(&mut self) {
+        let matches = self.mention_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let index = self.mention_index.min(matches.len() - 1);
+        let path = matches[index].clone();
+        let text = self.composer_text();
+        let start = text
+            .rfind(char::is_whitespace)
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let prefix = &text[..start];
+        self.set_composer_text(&format!("{prefix}@{path} "));
+        self.mention_index = 0;
+    }
+
+    pub fn history_matches(&self) -> Vec<usize> {
+        let query = self.history_query.to_ascii_lowercase();
+        self.history
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, entry)| entry.to_ascii_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    pub fn bootstrap(&mut self) -> Action {
+        self.new_request(RequestKind::Commands, "commands.list", json!({}))
     }
 
     pub fn on_event(&mut self, event: Event) {
@@ -320,8 +460,12 @@ impl App {
                 api_key,
                 session,
                 plan,
+                accept_edits,
                 yolo,
                 reasoning,
+                reasoning_effort,
+                git_branch,
+                git_dirty,
                 ..
             } => {
                 self.cwd = cwd;
@@ -329,8 +473,12 @@ impl App {
                 self.model = model;
                 self.api_key = api_key;
                 self.plan = plan;
+                self.accept_edits = accept_edits;
                 self.yolo = yolo;
                 self.reasoning = reasoning;
+                self.reasoning_effort = reasoning_effort;
+                self.git_branch = git_branch;
+                self.git_dirty = git_dirty;
                 if !session.id.is_empty() {
                     self.session = session;
                 }
@@ -428,6 +576,9 @@ impl App {
                 self.pending_permission = Some(permission.clone());
                 self.modal = Some(Modal::Permission(permission));
                 self.status = "waiting for approval…".to_string();
+                if !self.focused {
+                    notify("justcode", "Approval needed");
+                }
             }
             Event::Usage {
                 input_tokens,
@@ -435,6 +586,7 @@ impl App {
                 estimated,
                 context_window,
                 messages,
+                cost,
             } => {
                 self.usage = Usage {
                     input_tokens,
@@ -442,6 +594,7 @@ impl App {
                     estimated,
                     context_window,
                     messages,
+                    cost,
                 };
             }
             Event::Status { text } => {
@@ -460,13 +613,23 @@ impl App {
                 self.reasoning_open = false;
                 self.scroll = 0;
             }
-            Event::TurnEnd { cancelled, .. } => {
+            Event::TurnEnd { cancelled, failed } => {
                 self.busy = false;
                 self.assistant_open = false;
                 self.reasoning_open = false;
                 self.status.clear();
                 if cancelled {
                     self.notice(NoticeKind::Warn, "Cancelled.");
+                }
+                if !self.focused {
+                    let body = if failed {
+                        "Request failed"
+                    } else if cancelled {
+                        "Request cancelled"
+                    } else {
+                        "Turn complete"
+                    };
+                    notify("justcode", body);
                 }
                 self.scroll = 0;
             }
@@ -476,16 +639,24 @@ impl App {
                 endpoint,
                 api_key,
                 plan,
+                accept_edits,
                 yolo,
                 reasoning,
+                reasoning_effort,
+                git_branch,
+                git_dirty,
             } => {
                 self.session = session;
                 self.model = model;
                 self.endpoint = endpoint;
                 self.api_key = api_key;
                 self.plan = plan;
+                self.accept_edits = accept_edits;
                 self.yolo = yolo;
                 self.reasoning = reasoning;
+                self.reasoning_effort = reasoning_effort;
+                self.git_branch = git_branch;
+                self.git_dirty = git_dirty;
                 self.invalidate();
             }
             Event::Connection {
@@ -586,6 +757,68 @@ impl App {
                                 );
                             }
                         }
+                        RequestKind::Commands => {
+                            if ok {
+                                self.commands = value
+                                    .and_then(|value| serde_json::from_value(value).ok())
+                                    .unwrap_or_default();
+                            }
+                        }
+                        RequestKind::Files => {
+                            self.files_loading = false;
+                            self.files_loaded = ok;
+                            if ok {
+                                self.files = value
+                                    .and_then(|value| value.as_array().cloned())
+                                    .map(|items| {
+                                        items
+                                            .into_iter()
+                                            .filter_map(|item| item.as_str().map(str::to_string))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                            }
+                        }
+                        RequestKind::Shell(index) => {
+                            self.busy = false;
+                            self.status.clear();
+                            self.scroll = 0;
+                            let (output, duration_ms, is_error) = if ok {
+                                let value = value.unwrap_or(Value::Null);
+                                let output = value
+                                    .get("output")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("(no output)")
+                                    .to_string();
+                                let duration = value
+                                    .get("duration_ms")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                (output, duration, false)
+                            } else {
+                                (
+                                    error.unwrap_or_else(|| "Shell command failed.".to_string()),
+                                    0,
+                                    true,
+                                )
+                            };
+                            if let Some(Entry::Tool(card)) = self.entries.get_mut(index) {
+                                card.output = Some(output);
+                                card.duration_ms = duration_ms;
+                                card.is_error = is_error;
+                            }
+                            self.invalidate();
+                        }
+                        RequestKind::Custom => {
+                            if !ok {
+                                self.busy = false;
+                                self.status.clear();
+                                self.notice(
+                                    NoticeKind::Error,
+                                    error.unwrap_or_else(|| "Command failed.".to_string()),
+                                );
+                            }
+                        }
                         RequestKind::Plain => {
                             if !ok {
                                 self.notice(
@@ -617,6 +850,7 @@ impl App {
         self.assistant_open = false;
         self.reasoning_open = false;
         let mut shown = 0usize;
+        let mut prompts = Vec::new();
         for message in messages {
             let Some(content) = message.content.as_deref() else {
                 continue;
@@ -627,6 +861,7 @@ impl App {
             match message.role.as_str() {
                 "user" => {
                     self.entries.push(Entry::User(content.to_string()));
+                    prompts.push(content.to_string());
                     shown += 1;
                 }
                 "assistant" => {
@@ -634,6 +869,13 @@ impl App {
                     shown += 1;
                 }
                 _ => {}
+            }
+        }
+        if !prompts.is_empty() {
+            self.history = prompts;
+            if self.history.len() > 200 {
+                let excess = self.history.len() - 200;
+                self.history.drain(0..excess);
             }
         }
         if shown > 0 {
@@ -700,6 +942,52 @@ impl App {
         if text.starts_with('/') {
             return self.run_slash(&text);
         }
+        if let Some(command) = text.strip_prefix('!') {
+            let command = command.trim().to_string();
+            if command.is_empty() {
+                self.notice(NoticeKind::Warn, "Usage: ! <shell command>");
+                return Action::None;
+            }
+            if self.busy {
+                self.notice(
+                    NoticeKind::Warn,
+                    "A request is already running. Press Esc to cancel.",
+                );
+                return Action::None;
+            }
+            if self.plan {
+                self.notice(
+                    NoticeKind::Warn,
+                    "Plan mode is read-only. Switch modes to run shell commands.",
+                );
+                return Action::None;
+            }
+            self.history.push(text.clone());
+            if self.history.len() > 200 {
+                self.history.remove(0);
+            }
+            self.history_pos = None;
+            self.history_draft.clear();
+            self.composer.clear();
+            self.push_entry(Entry::User(text.clone()));
+            self.status = "running shell…".to_string();
+            self.busy = true;
+            self.scroll = 0;
+            let index = self.entries.len();
+            self.push_entry(Entry::Tool(ToolCard {
+                name: "bash".to_string(),
+                summary: command.chars().take(100).collect(),
+                output: None,
+                duration_ms: 0,
+                is_error: false,
+                expanded: false,
+            }));
+            return self.new_request(
+                RequestKind::Shell(index),
+                "shell.run",
+                json!({ "command": command }),
+            );
+        }
         if self.busy {
             self.notice(
                 NoticeKind::Warn,
@@ -757,6 +1045,9 @@ impl App {
             "/plan" => {
                 let enabled = !self.plan;
                 self.plan = enabled;
+                if enabled {
+                    self.accept_edits = false;
+                }
                 self.next_request += 1;
                 let id = format!("req_{}", self.next_request);
                 Action::Command {
@@ -764,6 +1055,32 @@ impl App {
                     name: "plan.set".to_string(),
                     args: json!({ "enabled": enabled }),
                 }
+            }
+            "/mode" => {
+                let mode = if argument.is_empty() {
+                    self.next_mode().to_string()
+                } else {
+                    argument.to_ascii_lowercase().replace('_', "-")
+                };
+                self.set_mode(&mode)
+            }
+            "/commands" => {
+                if self.commands.is_empty() {
+                    self.notice(
+                        NoticeKind::Info,
+                        "No custom commands. Add Markdown files under ~/.config/justcode/commands/ or ./.justcode/commands/.",
+                    );
+                } else {
+                    let mut text = String::from("Custom commands:\n");
+                    for command in &self.commands {
+                        text.push_str(&format!(
+                            "  /{:<20} {}\n",
+                            command.name, command.description
+                        ));
+                    }
+                    self.notice(NoticeKind::Info, text.trim_end().to_string());
+                }
+                Action::None
             }
             "/yolo" => {
                 let enabled = !self.yolo;
@@ -785,6 +1102,46 @@ impl App {
                     id,
                     name: "reasoning.set".to_string(),
                     args: json!({ "enabled": enabled }),
+                }
+            }
+            "/think" | "/effort" => {
+                let level = argument.trim().to_ascii_lowercase();
+                if level.is_empty() {
+                    let current = self.reasoning_effort.as_deref().unwrap_or("model default");
+                    self.notice(NoticeKind::Info, format!("Reasoning effort: {current}."));
+                    self.notice(
+                        NoticeKind::Info,
+                        "Set with /think none|minimal|low|medium|high|max (or off).",
+                    );
+                    return Action::None;
+                }
+                let effort = if level == "off" {
+                    "none".to_string()
+                } else {
+                    level
+                };
+                let clear = effort == "auto" || effort == "default";
+                let valid = ["none", "minimal", "low", "medium", "high", "max"];
+                if !clear && !valid.contains(&effort.as_str()) {
+                    self.notice(
+                        NoticeKind::Warn,
+                        format!(
+                            "Unknown effort \"{effort}\". Use none, minimal, low, medium, high, max, or off."
+                        ),
+                    );
+                    return Action::None;
+                }
+                self.reasoning_effort = if clear { None } else { Some(effort.clone()) };
+                self.next_request += 1;
+                let id = format!("req_{}", self.next_request);
+                Action::Command {
+                    id,
+                    name: "reasoning.effort".to_string(),
+                    args: if clear {
+                        json!({ "effort": null })
+                    } else {
+                        json!({ "effort": effort })
+                    },
                 }
             }
             "/cost" => self.new_request(RequestKind::Cost, "cost.get", json!({})),
@@ -813,9 +1170,71 @@ impl App {
                 Action::Quit
             }
             other => {
+                let name = other.trim_start_matches('/');
+                if let Some(custom) = self
+                    .commands
+                    .iter()
+                    .find(|custom| custom.name == name)
+                    .cloned()
+                {
+                    if self.busy {
+                        self.notice(NoticeKind::Warn, "Wait for the current request to finish.");
+                        return Action::None;
+                    }
+                    self.history.push(text.to_string());
+                    if self.history.len() > 200 {
+                        self.history.remove(0);
+                    }
+                    self.history_pos = None;
+                    self.history_draft.clear();
+                    self.push_entry(Entry::User(text.to_string()));
+                    self.busy = true;
+                    self.status = "thinking…".to_string();
+                    self.scroll = 0;
+                    return self.new_request(
+                        RequestKind::Custom,
+                        "custom.run",
+                        json!({ "name": custom.name, "arguments": argument }),
+                    );
+                }
                 self.notice(NoticeKind::Warn, format!("Unknown command: {other}"));
                 Action::None
             }
+        }
+    }
+
+    fn next_mode(&self) -> &'static str {
+        if self.plan {
+            "default"
+        } else if self.accept_edits {
+            "plan"
+        } else {
+            "accept-edits"
+        }
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Action {
+        let normalized = mode.to_ascii_lowercase().replace('_', "-");
+        let (plan, accept_edits, canonical) = match normalized.as_str() {
+            "plan" => (true, false, "plan"),
+            "accept-edits" | "acceptedits" | "accept" => (false, true, "accept-edits"),
+            "default" | "normal" | "ask" => (false, false, "default"),
+            _ => {
+                self.notice(
+                    NoticeKind::Warn,
+                    format!("Unknown mode \"{mode}\". Use default, accept-edits, or plan."),
+                );
+                return Action::None;
+            }
+        };
+        self.plan = plan;
+        self.accept_edits = accept_edits;
+        self.next_request += 1;
+        let id = format!("req_{}", self.next_request);
+        Action::Command {
+            id,
+            name: "mode.set".to_string(),
+            args: json!({ "mode": canonical }),
         }
     }
 
@@ -871,6 +1290,9 @@ impl App {
                 KeyCode::Char('p') => {
                     let enabled = !self.plan;
                     self.plan = enabled;
+                    if enabled {
+                        self.accept_edits = false;
+                    }
                     self.next_request += 1;
                     let id = format!("req_{}", self.next_request);
                     return Action::Command {
@@ -880,6 +1302,12 @@ impl App {
                     };
                 }
                 KeyCode::Char('r') => {
+                    self.modal = Some(Modal::History);
+                    self.history_query.clear();
+                    self.history_index = 0;
+                    return Action::None;
+                }
+                KeyCode::Char('y') => {
                     let enabled = !self.reasoning;
                     self.reasoning = enabled;
                     self.next_request += 1;
@@ -889,6 +1317,9 @@ impl App {
                         name: "reasoning.set".to_string(),
                         args: json!({ "enabled": enabled }),
                     };
+                }
+                KeyCode::Char('g') => {
+                    return Action::ExternalEditor;
                 }
                 KeyCode::Char('t') => {
                     self.set_theme(self.theme.next());
@@ -920,14 +1351,21 @@ impl App {
             }
         }
 
+        let mention_active = self.mention_query().is_some() && !self.mention_matches().is_empty();
+
         match key.code {
+            KeyCode::BackTab => self.set_mode(self.next_mode()),
             KeyCode::Enter if alt => {
                 self.composer.insert_newline();
                 Action::None
             }
             KeyCode::Enter => {
+                if mention_active {
+                    self.complete_mention();
+                    return Action::None;
+                }
                 let typed = self.composer_text().trim().to_string();
-                let exact = SLASH_COMMANDS.iter().any(|(name, _)| *name == typed);
+                let exact = self.all_commands().iter().any(|item| item.name == typed);
                 if !exact && !self.slash_matches().is_empty() {
                     self.complete_slash();
                     return Action::None;
@@ -957,7 +1395,12 @@ impl App {
                 Action::None
             }
             KeyCode::Up => {
-                if self.slash_matches().is_empty() && self.composer_is_empty() {
+                if mention_active {
+                    let len = self.mention_matches().len();
+                    if len > 0 {
+                        self.mention_index = (self.mention_index + len - 1) % len;
+                    }
+                } else if self.slash_matches().is_empty() && self.composer_is_empty() {
                     self.history_previous();
                 } else if !self.slash_matches().is_empty() {
                     let len = self.slash_matches().len();
@@ -968,7 +1411,12 @@ impl App {
                 Action::None
             }
             KeyCode::Down => {
-                if self.slash_matches().is_empty() && self.history_pos.is_some() {
+                if mention_active {
+                    let len = self.mention_matches().len();
+                    if len > 0 {
+                        self.mention_index = (self.mention_index + 1) % len;
+                    }
+                } else if self.slash_matches().is_empty() && self.history_pos.is_some() {
                     self.history_next();
                 } else if !self.slash_matches().is_empty() {
                     let len = self.slash_matches().len();
@@ -979,7 +1427,9 @@ impl App {
                 Action::None
             }
             KeyCode::Tab => {
-                if !self.slash_matches().is_empty() {
+                if mention_active {
+                    self.complete_mention();
+                } else if !self.slash_matches().is_empty() {
                     self.complete_slash();
                 } else {
                     self.composer.input(key);
@@ -987,7 +1437,12 @@ impl App {
                 Action::None
             }
             _ => {
+                let typed_at = matches!(key.code, KeyCode::Char('@'));
                 self.composer.input(key);
+                if typed_at && !self.files_loaded && !self.files_loading {
+                    self.files_loading = true;
+                    return self.new_request(RequestKind::Files, "files.list", json!({}));
+                }
                 Action::None
             }
         }
@@ -1103,18 +1558,64 @@ impl App {
                     Action::None
                 }
                 KeyCode::Up => {
-                    let len = SLASH_COMMANDS.len();
+                    let len = self.all_commands().len().max(1);
                     self.palette_index = (self.palette_index + len - 1) % len;
                     Action::None
                 }
                 KeyCode::Down => {
-                    self.palette_index = (self.palette_index + 1) % SLASH_COMMANDS.len();
+                    let len = self.all_commands().len().max(1);
+                    self.palette_index = (self.palette_index + 1) % len;
                     Action::None
                 }
                 KeyCode::Enter => {
-                    let (name, _) = SLASH_COMMANDS[self.palette_index % SLASH_COMMANDS.len()];
+                    let items = self.all_commands();
+                    let Some(item) = items.get(self.palette_index % items.len().max(1)) else {
+                        return Action::None;
+                    };
+                    let name = item.name.clone();
                     self.modal = None;
-                    self.run_slash(name)
+                    self.run_slash(&name)
+                }
+                _ => Action::None,
+            },
+            Some(Modal::History) => match key.code {
+                KeyCode::Esc => {
+                    self.modal = None;
+                    Action::None
+                }
+                KeyCode::Backspace => {
+                    self.history_query.pop();
+                    self.history_index = 0;
+                    Action::None
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.history_query.push(c);
+                    self.history_index = 0;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    let len = self.history_matches().len();
+                    if len > 0 {
+                        self.history_index = (self.history_index + len - 1) % len;
+                    }
+                    Action::None
+                }
+                KeyCode::Down => {
+                    let len = self.history_matches().len();
+                    if len > 0 {
+                        self.history_index = (self.history_index + 1) % len;
+                    }
+                    Action::None
+                }
+                KeyCode::Enter => {
+                    let matches = self.history_matches();
+                    if let Some(index) = matches.get(self.history_index)
+                        && let Some(text) = self.history.get(*index).cloned()
+                    {
+                        self.set_composer_text(&text);
+                    }
+                    self.modal = None;
+                    Action::None
                 }
                 _ => Action::None,
             },
@@ -1134,7 +1635,7 @@ impl App {
             return;
         }
         let index = self.slash_index.min(matches.len() - 1);
-        let (name, _) = matches[index];
+        let name = matches[index].name.clone();
         self.composer.clear();
         self.composer.insert_str(format!("{name} "));
         self.slash_index = 0;
@@ -1175,7 +1676,7 @@ impl App {
         }
     }
 
-    fn set_composer_text(&mut self, text: &str) {
+    pub fn set_composer_text(&mut self, text: &str) {
         self.composer.clear();
         let mut parts = text.split('\n').peekable();
         while let Some(part) = parts.next() {
@@ -1197,6 +1698,49 @@ impl App {
     }
 }
 
+fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let mut index = 0usize;
+    let mut score = 0i32;
+    let mut streak = 0i32;
+    let mut previous: Option<usize> = None;
+    for needle in query.chars() {
+        let found = candidate[index..].find(needle)? + index;
+        streak = if previous == Some(found.saturating_sub(1)) {
+            streak + 1
+        } else {
+            0
+        };
+        score += 1 + streak * 2;
+        if found == 0 || candidate.as_bytes().get(found - 1) == Some(&b'/') {
+            score += 4;
+        }
+        previous = Some(found);
+        index = found + needle.len_utf8();
+    }
+    Some(score - (candidate.len() / 20) as i32)
+}
+
+/// Notify the desktop when a turn finishes while the terminal is unfocused.
+fn notify(title: &str, body: &str) {
+    if let Ok(mut child) = std::process::Command::new("notify-send")
+        .arg(title)
+        .arg(body)
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return;
+    }
+    if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+        let _ = write!(tty, "\x1b]9;{title}: {body}\x07");
+        let _ = tty.flush();
+    }
+}
+
 fn format_cost(value: Option<&Value>) -> String {
     let Some(value) = value else {
         return "No usage reported.".to_string();
@@ -1207,13 +1751,19 @@ fn format_cost(value: Option<&Value>) -> String {
         .and_then(|session| session.get("messages"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let cost = value.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
     format!(
-        "tokens: {} in / {} out\nestimated context: {} / {}\nmessages: {}",
+        "tokens: {} in / {} out\nestimated context: {} / {}\nmessages: {}\nestimated cost: {}",
         get("input_tokens"),
         get("output_tokens"),
         get("estimated_tokens"),
         get("context_window"),
-        messages
+        messages,
+        if cost > 0.0 {
+            format!("${cost:.4}")
+        } else {
+            "set pricing in config".to_string()
+        }
     )
 }
 
@@ -1379,9 +1929,9 @@ mod tests {
         let mut app = app();
         app.composer.insert_str("/mo");
         let matches = app.slash_matches();
-        assert!(matches.iter().any(|(name, _)| *name == "/model"));
-        assert!(matches.iter().any(|(name, _)| *name == "/models"));
-        assert!(!matches.iter().any(|(name, _)| *name == "/help"));
+        assert!(matches.iter().any(|item| item.name == "/model"));
+        assert!(matches.iter().any(|item| item.name == "/models"));
+        assert!(!matches.iter().any(|item| item.name == "/help"));
 
         let action = app.handle_key(key(KeyCode::Enter));
         assert!(matches!(action, Action::None));
@@ -1395,5 +1945,194 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(app.theme.name, "midnight");
         assert!(app.composer_is_empty());
+    }
+
+    #[test]
+    fn think_command_sets_effort_and_emits_a_command() {
+        let mut app = app();
+        app.composer.insert_str("/think high");
+        let action = app.handle_key(key(KeyCode::Enter));
+        match action {
+            Action::Command { name, args, .. } => {
+                assert_eq!(name, "reasoning.effort");
+                assert_eq!(args["effort"], "high");
+            }
+            other => panic!("expected a reasoning command, got {other:?}"),
+        }
+        assert_eq!(app.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn think_off_maps_to_none() {
+        let mut app = app();
+        app.composer.insert_str("/think off");
+        let action = app.handle_key(key(KeyCode::Enter));
+        let Action::Command { args, .. } = action else {
+            panic!("expected a reasoning command");
+        };
+        assert_eq!(args["effort"], "none");
+        assert_eq!(app.reasoning_effort.as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn shift_tab_cycles_default_accept_edits_and_plan() {
+        let mut app = app();
+        let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        let Action::Command { name, args, .. } = action else {
+            panic!("expected a mode command");
+        };
+        assert_eq!(name, "mode.set");
+        assert_eq!(args["mode"], "accept-edits");
+        assert!(app.accept_edits);
+
+        let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        let Action::Command { args, .. } = action else {
+            panic!("expected a mode command");
+        };
+        assert_eq!(args["mode"], "plan");
+        assert!(app.plan);
+        assert!(!app.accept_edits);
+
+        let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        let Action::Command { args, .. } = action else {
+            panic!("expected a mode command");
+        };
+        assert_eq!(args["mode"], "default");
+        assert!(!app.plan);
+        assert!(!app.accept_edits);
+    }
+
+    #[test]
+    fn custom_commands_appear_in_the_palette_and_run() {
+        let mut app = app();
+        app.commands.push(CustomCommandInfo {
+            name: "team/review".to_string(),
+            description: "Review the change".to_string(),
+            source: "project".to_string(),
+        });
+        app.composer.insert_str("/team");
+        let matches = app.slash_matches();
+        assert!(matches.iter().any(|item| item.name == "/team/review"));
+
+        app.set_composer_text("/team/review src/auth.ts");
+        let action = app.handle_key(key(KeyCode::Enter));
+        match action {
+            Action::Command { name, args, .. } => {
+                assert_eq!(name, "custom.run");
+                assert_eq!(args["name"], "team/review");
+                assert_eq!(args["arguments"], "src/auth.ts");
+            }
+            other => panic!("expected a custom command action, got {other:?}"),
+        }
+        assert!(app.busy);
+    }
+
+    #[test]
+    fn mention_completion_replaces_the_partial_token() {
+        let mut app = app();
+        app.files = vec!["src/auth.ts".to_string(), "src/provider.ts".to_string()];
+        app.set_composer_text("check @aut");
+        assert_eq!(app.mention_matches(), vec!["src/auth.ts".to_string()]);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.composer_text(), "check @src/auth.ts ");
+    }
+
+    #[test]
+    fn history_search_filters_and_inserts_a_prompt() {
+        let mut app = app();
+        app.history = vec![
+            "fix the parser".to_string(),
+            "write the docs".to_string(),
+            "fix the tests".to_string(),
+        ];
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(matches!(app.modal, Some(Modal::History)));
+        for c in "fix".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.modal.is_none());
+        assert_eq!(app.composer_text(), "fix the tests");
+    }
+
+    #[test]
+    fn resumed_session_prompts_are_searchable() {
+        let mut app = app();
+        app.on_event(Event::History {
+            messages: vec![
+                HistoryMessage {
+                    role: "user".to_string(),
+                    content: Some("fix the parser regression".to_string()),
+                },
+                HistoryMessage {
+                    role: "assistant".to_string(),
+                    content: Some("Done.".to_string()),
+                },
+                HistoryMessage {
+                    role: "user".to_string(),
+                    content: Some("write the docs".to_string()),
+                },
+            ],
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        for c in "parser".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.composer_text(), "fix the parser regression");
+    }
+
+    #[test]
+    fn bang_runs_a_shell_command_and_creates_a_tool_card() {
+        let mut app = app();
+        app.set_composer_text("! echo hi");
+        let action = app.handle_key(key(KeyCode::Enter));
+        match action {
+            Action::Command { name, args, .. } => {
+                assert_eq!(name, "shell.run");
+                assert_eq!(args["command"], "echo hi");
+            }
+            other => panic!("expected a shell command action, got {other:?}"),
+        }
+        assert!(app.busy);
+        assert!(matches!(
+            app.entries.last(),
+            Some(Entry::Tool(card)) if card.name == "bash"
+        ));
+    }
+
+    #[test]
+    fn plan_mode_blocks_bang_shell_commands() {
+        let mut app = app();
+        app.plan = true;
+        app.set_composer_text("! rm -rf build");
+        let action = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(action, Action::None));
+        assert!(!app.busy);
+        assert!(app.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Notice {
+                kind: NoticeKind::Warn,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn ctrl_g_requests_the_external_editor() {
+        let mut app = app();
+        let action = app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        assert!(matches!(action, Action::ExternalEditor));
+    }
+
+    #[test]
+    fn typing_at_lazily_loads_the_file_list() {
+        let mut app = app();
+        let action = app.handle_key(key(KeyCode::Char('@')));
+        match action {
+            Action::Command { name, .. } => assert_eq!(name, "files.list"),
+            other => panic!("expected a files request, got {other:?}"),
+        }
+        assert!(app.files_loading);
     }
 }

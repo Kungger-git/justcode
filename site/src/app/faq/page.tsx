@@ -18,8 +18,7 @@ const FAQ = [
       <>
         justcode itself is MIT licensed and has no metering or paywall. Model usage is billed by
         whichever endpoint you connect. The default OpenRouter setup uses DeepSeek V4.1 Flash (paid,
-        roughly $0.02/M input and $0.20/M output) with free fallback models. A local server removes
-        upstream costs entirely.
+        roughly $0.02/M input and $0.20/M output). A local server removes upstream costs entirely.
       </>
     ),
   },
@@ -57,20 +56,18 @@ const FAQ = [
     question: "What happens when a model is rate-limited?",
     answer: (
       <>
-        justcode moves to the next configured fallback without replaying the stream. If no
-        configured fallback works, discovery asks the endpoint for <code>/models</code>. With a key
-        configured, discovery only considers models with <code>free</code> in the id, so it cannot
-        quietly start charging you. See <Link href="/wiki/model-fallbacks/">Model fallbacks</Link>.
+        justcode shows the error message and any reset time the endpoint returns. Switch models
+        with <code>/model</code>, <code>--model</code>, or the TUI picker.
       </>
     ),
   },
   {
-    question: "Why do I still hit a limit after falling back?",
+    question: "Why do I still hit a limit on free models?",
     answer: (
       <>
-        OpenRouter applies an account-wide daily request limit to all <code>:free</code> models.
-        Switching between them does not bypass that cap, and an agent run with several tool calls
-        uses several requests. Wait for the reset, use a paid model, add credits, or run locally.
+        OpenRouter applies an account-wide daily request limit to all <code>:free</code> models. An
+        agent run with several tool calls uses several requests. Wait for the reset, use a paid
+        model, add credits, or run locally.
       </>
     ),
   },
@@ -98,10 +95,10 @@ const FAQ = [
     question: "What are the permission modes?",
     answer: (
       <>
-        <strong className="text-fg">default</strong> asks before writes, edits, and shell commands.{" "}
-        <strong className="text-fg">accept-edits</strong> auto-approves file writes but still asks
-        for bash. <strong className="text-fg">plan</strong> blocks every non-read-only tool.{" "}
-        <strong className="text-fg">yolo</strong> skips prompts entirely. See{" "}
+        <strong className="text-fg">plan</strong> is the default and blocks every non-read-only
+        tool. <strong className="text-fg">build</strong> asks before writes, edits, and shell
+        commands. <strong className="text-fg">yolo</strong> is a separate toggle that skips prompts
+        entirely. See{" "}
         <Link href="/wiki/tools-and-permissions/">Tools and permissions</Link>.
       </>
     ),

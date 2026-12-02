@@ -2,10 +2,8 @@ import type { Mode, ThemeName } from "@/lib/demo/types";
 import { MODE_LABELS } from "@/lib/demo/data";
 
 const MODE_STYLES: Record<Mode, string> = {
-  default: "border-[var(--d-border)] text-[var(--d-dim)]",
-  "accept-edits": "border-[var(--d-accent)]/40 bg-[var(--d-accent)]/10 text-[var(--d-accent)]",
   plan: "border-[var(--d-warn)]/40 bg-[var(--d-warn)]/10 text-[var(--d-warn)]",
-  yolo: "border-[var(--d-err)]/40 bg-[var(--d-err)]/10 text-[var(--d-err)]",
+  build: "border-[var(--d-ok)]/40 bg-[var(--d-ok)]/10 text-[var(--d-ok)]",
 };
 
 function fmt(n: number) {
@@ -14,6 +12,7 @@ function fmt(n: number) {
 
 export function StatusBar({
   mode,
+  yolo,
   status,
   input,
   output,
@@ -24,6 +23,7 @@ export function StatusBar({
   busy,
 }: {
   mode: Mode;
+  yolo: boolean;
   status: string;
   input: number;
   output: number;
@@ -49,6 +49,12 @@ export function StatusBar({
       >
         {MODE_LABELS[mode]}
       </span>
+
+      {yolo && (
+        <span className="rounded border border-[var(--d-err)]/40 bg-[var(--d-err)]/10 px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-[var(--d-err)]">
+          YOLO
+        </span>
+      )}
 
       <span className="hidden items-center gap-1 sm:flex">
         <span className="text-[var(--d-accent2)]">main</span>

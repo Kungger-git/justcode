@@ -1,5 +1,5 @@
 export type ThemeName = "justcode" | "midnight" | "mono";
-export type Mode = "default" | "accept-edits" | "plan" | "yolo";
+export type Mode = "plan" | "build";
 export type Tone = "info" | "ok" | "warn" | "error";
 
 export type ToolKind =

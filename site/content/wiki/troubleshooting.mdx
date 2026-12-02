@@ -29,7 +29,7 @@ the setting is off.
 ## 429 / free-model limit
 
 OpenRouter's `:free` models share an account-wide daily limit, and agent runs use several requests.
-Falling back to another free model does not bypass it.
+Switching between free models does not bypass it.
 
 Options:
 
@@ -57,12 +57,11 @@ Setting `bash` to `allow` in an unattended run lets the agent execute commands w
 Prefer a container or a throwaway checkout.
 </Callout>
 
-## The model switched unexpectedly
+## The model is unavailable
 
-An automatic fallback probably ran because the previous model returned a 4xx/5xx or a network
-failure. The TUI shows a notice and the header updates. Use `--no-auto-fallback` or
-`"autoFallback": false` to disable discovery, and see
-[Model fallbacks](/wiki/model-fallbacks/).
+A 401 or 403 means the key is missing or wrong. A 404 usually means the endpoint does not
+advertise that model id. A 429 means the endpoint's quota is exhausted. Check the id with
+`/models`, wait for the reset, or switch models with `/model` or `--model`.
 
 ## Node version errors
 

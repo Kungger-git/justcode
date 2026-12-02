@@ -22,7 +22,7 @@ import { generateInstructions } from "./init.ts";
 import { expandMentions } from "./mentions.ts";
 import { PermissionManager } from "./permissions.ts";
 import { createProvider } from "./provider.ts";
-import type { FallbackProvider, FallbackSwitchHandler } from "./provider.ts";
+import type { Provider } from "./provider.ts";
 import {
   MarkdownStream,
   Spinner,
@@ -46,11 +46,8 @@ interface Args {
   model: string | undefined;
   baseUrl: string | undefined;
   apiKey: string | undefined;
-  fallbackModels: string[];
-  autoFallback: boolean | undefined;
   yolo: boolean;
   plan: boolean;
-  acceptEdits: boolean;
   resume: string | true | undefined;
   continueSession: boolean;
   list: boolean;
@@ -68,11 +65,8 @@ function parseArgs(argv: string[]): Args {
     model: undefined,
     baseUrl: undefined,
     apiKey: undefined,
-    fallbackModels: [],
-    autoFallback: undefined,
     yolo: false,
-    plan: false,
-    acceptEdits: false,
+    plan: true,
     resume: undefined,
     continueSession: false,
     list: false,
@@ -109,29 +103,6 @@ function parseArgs(argv: string[]): Args {
         args.apiKey = argv[++i];
         if (!args.apiKey) throw new Error(`${arg} needs a value.`);
         break;
-      case "--fallback-model": {
-        const model = argv[++i];
-        if (!model) throw new Error(`${arg} needs a value.`);
-        args.fallbackModels.push(model);
-        break;
-      }
-      case "--fallback-models": {
-        const list = argv[++i];
-        if (!list) throw new Error(`${arg} needs a value.`);
-        args.fallbackModels.push(
-          ...list
-            .split(",")
-            .map((model) => model.trim())
-            .filter((model) => model.length > 0),
-        );
-        break;
-      }
-      case "--auto-fallback":
-        args.autoFallback = true;
-        break;
-      case "--no-auto-fallback":
-        args.autoFallback = false;
-        break;
       case "-y":
       case "--yolo":
         args.yolo = true;
@@ -139,8 +110,8 @@ function parseArgs(argv: string[]): Args {
       case "--plan":
         args.plan = true;
         break;
-      case "--accept-edits":
-        args.acceptEdits = true;
+      case "--build":
+        args.plan = false;
         break;
       case "--resume": {
         const next = argv[i + 1];
@@ -214,14 +185,9 @@ ${style.bold("Options")}
   -m, --model <id>      model id (default: ${DEFAULT_MODEL})
       --base-url <url>  OpenAI-compatible endpoint (default: OpenRouter)
       --api-key <key>   bearer token; otherwise OPENROUTER_KEY from ~/.env is used
-      --fallback-model <id>
-                        try this model if the active one is unavailable
-                        (repeatable, or comma-separated with --fallback-models)
-      --no-auto-fallback
-                        do not try other free models advertised by the endpoint
   -y, --yolo            skip permission prompts (use with care)
-      --plan            start in read-only plan mode
-      --accept-edits    auto-approve file writes, still ask for other tools
+      --plan            start in read-only plan mode (the default)
+      --build           start in build mode (writes and commands ask first)
       --verbose         show full tool output
       --reasoning       show the model's reasoning stream
       --reasoning-effort <level>
@@ -493,15 +459,9 @@ function applyArgsToConfig(config: Config, args: Args): void {
   if (args.model) config.model = args.model;
   if (args.baseUrl) config.baseUrl = args.baseUrl.replace(/\/+$/, "");
   if (args.apiKey) config.apiKey = args.apiKey;
-  if (args.fallbackModels.length > 0) config.fallbackModels = args.fallbackModels;
-  if (args.autoFallback !== undefined) config.autoFallback = args.autoFallback;
   if (args.yolo) config.yolo = true;
   if (args.reasoning) config.showReasoning = true;
   if (args.reasoningEffort !== undefined) config.reasoningEffort = args.reasoningEffort;
-}
-
-function makeProvider(config: Config, onSwitch?: FallbackSwitchHandler): FallbackProvider {
-  return createProvider(config, onSwitch);
 }
 
 function printSessions(): void {
@@ -520,7 +480,7 @@ function printSessions(): void {
 }
 
 async function runInit(
-  provider: FallbackProvider,
+  provider: Provider,
   session: Session,
   config: Config,
   ui: TerminalUI,
@@ -563,9 +523,9 @@ async function main(): Promise<void> {
   applyArgsToConfig(config, args);
   applyOpenRouterKey(config, { cwd });
 
-  const provider = makeProvider(config);
+  const provider = createProvider(config);
   const tools: Tool[] = createTools();
-  const permissions = new PermissionManager(config, args.plan, args.acceptEdits);
+  const permissions = new PermissionManager(config, args.plan);
   const customCommands = discoverCommands(cwd);
   const interactive = process.stdin.isTTY && args.prompt === undefined && !args.print;
   const cleanStdout = args.print || !process.stdout.isTTY;
@@ -599,19 +559,6 @@ async function main(): Promise<void> {
   provider.setModel(config.model);
 
   const ui = new TerminalUI(config, cleanStdout, args.verbose);
-  provider.onSwitch = (target, previousModel, reason) => {
-    config.model = target.model;
-    config.baseUrl = target.baseUrl;
-    config.apiKey = target.apiKey;
-    if (target.context && target.context > 0) config.contextWindow = target.context;
-    session.model = target.model;
-    session.save();
-    const detail = reason instanceof Error ? reason.message : String(reason ?? "");
-    ui.onNotice(
-      `Model "${previousModel}" is unavailable${detail ? ` (${detail.slice(0, 160)})` : ""}. ` +
-        `Switched to "${target.model}".`,
-    );
-  };
   let agent = new Agent({ provider, tools, permissions, session, config, ui });
 
   const onClose = () => {
@@ -850,28 +797,26 @@ async function main(): Promise<void> {
       }
       case "/plan":
         permissions.setPlanMode(!permissions.isPlanMode());
-        success(permissions.isPlanMode() ? "Plan mode on (read-only)." : "Plan mode off.");
+        success(
+          permissions.isPlanMode()
+            ? "Plan mode on (read-only)."
+            : "Build mode on: writes and commands ask first.",
+        );
         return true;
-      case "/mode":
-      case "/accept-edits": {
-        if (command.toLowerCase() === "/accept-edits" && !value) {
-          permissions.setAcceptEdits(!permissions.isAcceptEdits());
-        } else if (!value) {
+      case "/mode": {
+        if (!value) {
           info(`Permission mode: ${permissions.mode()}.`);
-          info("Set with /mode default|accept-edits|plan.");
+          info("Set with /mode plan|build.");
           return true;
-        } else {
-          if (!permissions.setMode(value)) {
-            warn(`Unknown mode "${value}". Use default, accept-edits, or plan.`);
-            return true;
-          }
+        }
+        if (!permissions.setMode(value)) {
+          warn(`Unknown mode "${value}". Use plan or build.`);
+          return true;
         }
         success(
           permissions.isPlanMode()
             ? "Plan mode on (read-only)."
-            : permissions.isAcceptEdits()
-              ? "Accept-edits mode on: file writes run without prompts."
-              : "Permission mode: default.",
+            : "Build mode on: writes and commands ask first.",
         );
         return true;
       }

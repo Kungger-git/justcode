@@ -42,19 +42,6 @@ struct Args {
     #[arg(long, value_name = "KEY")]
     api_key: Option<String>,
 
-    /// Model to try if the active one is unavailable (repeatable)
-    #[arg(
-        long = "fallback-model",
-        alias = "fallback-models",
-        value_name = "ID",
-        value_delimiter = ','
-    )]
-    fallback_models: Vec<String>,
-
-    /// Do not try other free models advertised by the endpoint
-    #[arg(long)]
-    no_auto_fallback: bool,
-
     /// Working directory for the agent
     #[arg(long, value_name = "DIR")]
     cwd: Option<PathBuf>,
@@ -71,13 +58,13 @@ struct Args {
     #[arg(short = 'y', long)]
     yolo: bool,
 
-    /// Start in plan mode (no writes, no commands)
+    /// Start in read-only plan mode (the default)
     #[arg(long)]
     plan: bool,
 
-    /// Auto-approve file writes, but keep asking for other tools
-    #[arg(long)]
-    accept_edits: bool,
+    /// Start in build mode (writes, edits, and bash ask first)
+    #[arg(long, conflicts_with = "plan")]
+    build: bool,
 
     /// Show model reasoning
     #[arg(long)]
@@ -126,11 +113,8 @@ async fn main() -> Result<()> {
         model: args.model,
         base_url: args.base_url,
         api_key: args.api_key,
-        fallback_models: args.fallback_models,
-        auto_fallback: !args.no_auto_fallback,
         yolo: args.yolo,
-        plan: args.plan,
-        accept_edits: args.accept_edits,
+        plan: !args.build,
         reasoning: args.reasoning,
         reasoning_effort: args.reasoning_effort,
         resume: args.resume,

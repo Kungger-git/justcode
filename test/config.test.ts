@@ -5,7 +5,6 @@ import path from "node:path";
 import { test } from "node:test";
 import {
   DEFAULT_BASE_URL,
-  DEFAULT_FALLBACK_MODELS,
   DEFAULT_MODEL,
   applyOpenRouterKey,
   defaultConfig,
@@ -31,8 +30,6 @@ test("uses OpenRouter defaults", () => {
   const config = defaultConfig();
   assert.equal(config.baseUrl, DEFAULT_BASE_URL);
   assert.equal(config.model, DEFAULT_MODEL);
-  assert.deepEqual(config.fallbackModels, DEFAULT_FALLBACK_MODELS);
-  assert.equal(config.autoFallback, true);
 });
 
 test("reads OPENROUTER_KEY from the home .env", () => {
@@ -96,22 +93,6 @@ test("OPENROUTER_KEY is ignored for non-OpenRouter endpoints", () => {
   });
 
   assert.equal(config.apiKey, undefined);
-  assert.deepEqual(config.fallbackModels, []);
-});
-
-test("custom fallback models survive a non-OpenRouter endpoint", () => {
-  const { home, cwd } = setup();
-  write(
-    path.join(cwd, "justcode.json"),
-    JSON.stringify({
-      baseUrl: "http://127.0.0.1:11434/v1",
-      fallbackModels: ["qwen2.5-coder:14b"],
-    }),
-  );
-
-  const config = loadConfig(cwd, { home, env: {} });
-
-  assert.deepEqual(config.fallbackModels, ["qwen2.5-coder:14b"]);
 });
 
 test("applyOpenRouterKey fills the key after --base-url selects OpenRouter", () => {

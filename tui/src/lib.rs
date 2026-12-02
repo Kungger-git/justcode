@@ -5,7 +5,7 @@ pub mod theme;
 pub mod ui;
 
 pub use app::{
-    Action, App, Connection, Entry, Modal, ModelInfo, NoticeKind, Permission, RequestKind,
+    Action, App, Connection, Entry, Modal, Mode, ModelInfo, NoticeKind, Permission, RequestKind,
     SLASH_COMMANDS, SessionSummary, ToolCard, Usage, VERSION,
 };
 pub use protocol::{Event, SessionInfo};

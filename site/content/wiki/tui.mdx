@@ -47,15 +47,15 @@ bash timeout and process-group handling.
 
 ## Modes
 
-Press <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap> to cycle default → accept-edits → plan.
-<KeyCap>Ctrl</KeyCap>+<KeyCap>P</KeyCap> toggles plan mode directly.
+Press <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap> to toggle Plan / Build mode. justcode starts in
+Plan mode. <KeyCap>Ctrl</KeyCap>+<KeyCap>P</KeyCap> toggles it directly.
 
 | Mode | Behaviour |
 | --- | --- |
-| default | Writes, edits, and bash ask first |
-| accept-edits | Auto-approve `write`, `edit`, `multiedit`; bash still asks |
-| plan | Read-only; every non-read-only tool is blocked |
-| yolo | Auto-approve everything (`/yolo` or `--yolo`) |
+| plan | The default. Read-only; every non-read-only tool is blocked |
+| build | Writes, edits, and bash ask first |
+
+`--yolo` (or `/yolo`) is a separate toggle, shown as a `YOLO` badge next to the mode.
 
 Permission dialogs preview the exact file diff or shell command and offer **allow once**, **allow
 for the session**, or **deny**.
@@ -66,14 +66,15 @@ for the session**, or **deny**.
 
 The status bar shows:
 
-- The current mode (`PLAN`, `ACCEPT EDITS`, `YOLO`) and reasoning effort.
+- The current mode (`PLAN`, `BUILD`, `YOLO`) and reasoning effort.
 - The git branch, with `*` when tracked files have changes.
 - An estimated session cost when `pricing` is configured.
 - Token totals and context usage.
 
 ## Themes
 
-Three themes ship with the TUI: `mono` (default), `justcode`, and `midnight`. Select one with
+Three themes ship with the TUI: `mono` (default, monochrome chrome with colored accents),
+`justcode`, and `midnight`. Select one with
 `--theme` or cycle with <KeyCap>Ctrl</KeyCap>+<KeyCap>T</KeyCap>. The interactive demo on the home
 page uses the same palettes.
 

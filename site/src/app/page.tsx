@@ -10,8 +10,6 @@ import {
   Monitor,
   PenLine,
   Plug,
-  RefreshCw,
-  Shield,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -39,19 +37,14 @@ const FEATURES = [
     body: "OpenAI chat-completions with streaming tool calls. OpenRouter, vLLM, SGLang, llama.cpp, Ollama, or LM Studio.",
   },
   {
-    icon: RefreshCw,
-    title: "Automatic fallback",
-    body: "On a 429 or a missing model, move to the next configured or free model without duplicating output.",
-  },
-  {
     icon: FileDiff,
     title: "Diffs before writes",
     body: "Permission dialogs preview the exact file diff or shell command. Allow once, for the session, or deny.",
   },
   {
     icon: ShieldCheck,
-    title: "Plan, accept-edits, YOLO",
-    body: "Three modes plus auto-approval. Plan mode blocks every non-read-only tool before it runs.",
+    title: "Plan, Build, YOLO",
+    body: "Plan starts read-only. Build asks before writes, edits, and shell commands. YOLO skips prompts entirely.",
   },
   {
     icon: Terminal,
@@ -72,28 +65,19 @@ const FEATURES = [
 
 const MODES = [
   {
-    icon: Shield,
-    name: "Default",
-    mode: "default",
-    body: "Reads, search, and listing are allowed. Writes, edits, and shell commands ask first.",
+    icon: Eye,
+    name: "Plan",
+    body: "The default. Read-only, so the agent can research and propose without touching files or running shell commands.",
   },
   {
     icon: PenLine,
-    name: "Accept edits",
-    mode: "accept-edits",
-    body: "Auto-approve write, edit, and multiedit. Shell commands still ask, so tests stay deliberate.",
-  },
-  {
-    icon: Eye,
-    name: "Plan",
-    mode: "plan",
-    body: "Read-only. Every non-read-only tool is blocked, so the agent can research and propose without touching files.",
+    name: "Build",
+    body: "Writes, edits, and shell commands ask first. Permission dialogs show the exact diff or command.",
   },
   {
     icon: Zap,
     name: "YOLO",
-    mode: "yolo",
-    body: "Auto-approve everything. Useful for scripts and containers; careful in a real working tree.",
+    body: "A separate toggle that auto-approves everything. Useful for scripts and containers; careful in a real working tree.",
   },
 ];
 
@@ -105,8 +89,8 @@ const FAQ = [
     answer: (
       <>
         justcode itself is MIT licensed and has no metering. Model usage is billed by whichever
-        endpoint you connect. The default OpenRouter setup uses DeepSeek V4.1 Flash with free
-        fallbacks; a local server can remove upstream costs entirely.
+        endpoint you connect. The default OpenRouter setup uses DeepSeek V4.1 Flash; a local
+        server can remove upstream costs entirely.
       </>
     ),
   },
@@ -134,10 +118,8 @@ const FAQ = [
     question: "What happens when a model is rate-limited?",
     answer: (
       <>
-        justcode moves to the next configured fallback without replaying the stream. With a key
-        configured, discovery only considers models with <code>free</code> in the id, so it cannot
-        quietly start charging you. See{" "}
-        <Link href="/wiki/model-fallbacks/">Model fallbacks</Link>.
+        justcode shows the error message and any reset time the endpoint returns. Switch models
+        with <code>/model</code> or the TUI picker; justcode never changes models on its own.
       </>
     ),
   },
@@ -185,8 +167,8 @@ export default function HomePage() {
             </h1>
 
             <p className="animate-fade-up mx-auto mt-6 max-w-2xl text-base leading-relaxed text-dim sm:text-lg">
-              A full-screen terminal assistant with inline diffs, plan mode, and automatic model
-              fallback. Point it at any OpenAI-compatible endpoint.{" "}
+              A full-screen terminal assistant with inline diffs and plan/build modes. Point it
+              at any OpenAI-compatible endpoint.{" "}
               <span className="text-fg/90">No accounts. No telemetry.</span>
             </p>
 
@@ -284,13 +266,13 @@ export default function HomePage() {
             <SectionHeading
               eyebrow="Safety model"
               title="Decide how much rope to give it."
-              description="Switch modes from the composer with Shift+Tab. Permission prompts show the exact diff or command before anything runs."
+              description="Plan is the default. Switch to Build from the composer with Shift+Tab. Permission prompts show the exact diff or command before anything runs."
             />
             <div className="mt-6 rounded-lg border border-line bg-panel/40 p-4 font-mono text-[11px] leading-relaxed text-dim">
               <div className="text-accent">$ justcode --plan &quot;refactor the retry loop&quot;</div>
               <div className="mt-1">read-only · no writes · no shell</div>
-              <div className="mt-3 text-accent">$ justcode --cli --accept-edits &quot;fix it&quot;</div>
-              <div className="mt-1">writes auto-approved · bash still asks</div>
+              <div className="mt-3 text-accent">$ justcode --cli --build &quot;fix it&quot;</div>
+              <div className="mt-1">writes and bash ask first</div>
             </div>
             <Link
               href="/wiki/tools-and-permissions/"
@@ -357,11 +339,6 @@ export default function HomePage() {
             code={`{
   "model": "deepseek/deepseek-v4.1-flash-1017",
   "baseUrl": "https://openrouter.ai/api/v1",
-  "fallbackModels": [
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "google/gemma-4-31b-it:free"
-  ],
-  "autoFallback": true,
   "reasoningEffort": "high"
 }`}
           />

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, Check, Server, Terminal, Zap } from "lucide-react";
+import { ArrowRight, Check, Terminal, Zap } from "lucide-react";
 import { CodeBlock } from "@/components/site/CodeBlock";
 import { ProviderConfigGenerator } from "@/components/site/ProviderConfigGenerator";
 import { SectionHeading } from "@/components/site/SectionHeading";
@@ -16,7 +16,7 @@ const RECIPES = [
   {
     name: "OpenRouter",
     tag: "hosted",
-    body: "The default endpoint. DeepSeek V4.1 Flash is the paid primary; free models are the fallbacks.",
+    body: "The default endpoint. DeepSeek V4.1 Flash is the paid primary model.",
     code: `# ~/.env
 OPENROUTER_KEY=sk-or-v1-...
 
@@ -104,7 +104,7 @@ export default function ProvidersPage() {
               <li>OpenAI-style tool calls in the stream.</li>
               <li>
                 Optional <code className="font-mono text-fg">GET /models</code>, used for the model
-                picker and fallback discovery.
+                picker.
               </li>
               <li>Bearer auth if the server requires a key; nothing is sent when the key is empty.</li>
             </ul>
@@ -130,31 +130,6 @@ cargo run --manifest-path tui/Cargo.toml -- \\
             />
           </div>
 
-          <div className="rounded-xl border border-line bg-panel/40 p-5">
-            <div className="flex items-center gap-2">
-              <Server className="h-4 w-4 text-accent2" aria-hidden />
-              <h2 className="font-mono text-sm font-semibold text-fg">Mixed providers</h2>
-            </div>
-            <p className="mt-2 text-[12.5px] leading-relaxed text-dim">
-              Fallbacks can point at a different server and key. Useful for a hosted primary with a
-              local safety net.
-            </p>
-            <CodeBlock
-              className="mt-3"
-              title="justcode.json"
-              lang="json"
-              code={`{
-  "fallbacks": [
-    {
-      "model": "qwen2.5-coder:14b",
-      "baseUrl": "http://127.0.0.1:11434/v1",
-      "apiKey": "",
-      "context": 32768
-    }
-  ]
-}`}
-            />
-          </div>
         </div>
       </div>
 
@@ -184,15 +159,9 @@ cargo run --manifest-path tui/Cargo.toml -- \\
       <div className="mt-12 flex flex-col gap-3 rounded-xl border border-line bg-panel/40 p-5 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm leading-relaxed text-dim">
           Hosted gateways, private clusters, and laptops all work. When a model is unavailable,
-          fallbacks take over before output starts.
+          justcode shows the error so you can pick another.
         </p>
         <div className="flex shrink-0 flex-wrap gap-2">
-          <Link
-            href="/wiki/model-fallbacks/"
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-3 py-2 font-mono text-xs text-fg transition hover:border-accent/40"
-          >
-            Model fallbacks <ArrowRight className="h-3.5 w-3.5 text-dim" aria-hidden />
-          </Link>
           <Link
             href="/wiki/connecting-a-model/"
             className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-3 py-2 font-mono text-xs text-fg transition hover:border-accent/40"

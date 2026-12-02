@@ -20,8 +20,8 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/model", "Switch the active model"),
     ("/models", "List models advertised by the endpoint"),
     ("/sessions", "Browse and resume saved sessions"),
-    ("/plan", "Toggle plan mode (no writes, no commands)"),
-    ("/mode", "Set default, accept-edits, or plan mode"),
+    ("/plan", "Toggle Plan / Build mode (Plan is read-only)"),
+    ("/mode", "Switch between plan and build mode"),
     ("/commands", "List custom Markdown commands"),
     ("/yolo", "Toggle auto-approving every tool call"),
     ("/reasoning", "Show or hide model reasoning"),
@@ -67,6 +67,41 @@ impl Connection {
             Connection::Online => "online",
             Connection::Offline => "offline",
             Connection::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Plan,
+    Build,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Plan => "PLAN",
+            Mode::Build => "BUILD",
+        }
+    }
+
+    pub fn next(self) -> Mode {
+        match self {
+            Mode::Plan => Mode::Build,
+            Mode::Build => Mode::Plan,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Mode> {
+        match name
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['_', ' '], "-")
+            .as_str()
+        {
+            "plan" => Some(Mode::Plan),
+            "build" | "default" | "normal" | "ask" => Some(Mode::Build),
+            _ => None,
         }
     }
 }
@@ -187,8 +222,7 @@ pub struct App {
     pub endpoint: String,
     pub model: String,
     pub api_key: bool,
-    pub plan: bool,
-    pub accept_edits: bool,
+    pub mode: Mode,
     pub yolo: bool,
     pub reasoning: bool,
     pub reasoning_effort: Option<String>,
@@ -248,8 +282,7 @@ impl App {
             endpoint: String::new(),
             model: String::new(),
             api_key: false,
-            plan: false,
-            accept_edits: false,
+            mode: Mode::Plan,
             yolo: false,
             reasoning: false,
             reasoning_effort: None,
@@ -460,7 +493,6 @@ impl App {
                 api_key,
                 session,
                 plan,
-                accept_edits,
                 yolo,
                 reasoning,
                 reasoning_effort,
@@ -472,8 +504,7 @@ impl App {
                 self.endpoint = endpoint;
                 self.model = model;
                 self.api_key = api_key;
-                self.plan = plan;
-                self.accept_edits = accept_edits;
+                self.mode = if plan { Mode::Plan } else { Mode::Build };
                 self.yolo = yolo;
                 self.reasoning = reasoning;
                 self.reasoning_effort = reasoning_effort;
@@ -639,7 +670,6 @@ impl App {
                 endpoint,
                 api_key,
                 plan,
-                accept_edits,
                 yolo,
                 reasoning,
                 reasoning_effort,
@@ -650,8 +680,7 @@ impl App {
                 self.model = model;
                 self.endpoint = endpoint;
                 self.api_key = api_key;
-                self.plan = plan;
-                self.accept_edits = accept_edits;
+                self.mode = if plan { Mode::Plan } else { Mode::Build };
                 self.yolo = yolo;
                 self.reasoning = reasoning;
                 self.reasoning_effort = reasoning_effort;
@@ -955,7 +984,7 @@ impl App {
                 );
                 return Action::None;
             }
-            if self.plan {
+            if self.mode == Mode::Plan {
                 self.notice(
                     NoticeKind::Warn,
                     "Plan mode is read-only. Switch modes to run shell commands.",
@@ -1042,20 +1071,7 @@ impl App {
                 }
             }
             "/sessions" | "/resume" => self.open_sessions(),
-            "/plan" => {
-                let enabled = !self.plan;
-                self.plan = enabled;
-                if enabled {
-                    self.accept_edits = false;
-                }
-                self.next_request += 1;
-                let id = format!("req_{}", self.next_request);
-                Action::Command {
-                    id,
-                    name: "plan.set".to_string(),
-                    args: json!({ "enabled": enabled }),
-                }
-            }
+            "/plan" => return self.set_mode(self.next_mode()),
             "/mode" => {
                 let mode = if argument.is_empty() {
                     self.next_mode().to_string()
@@ -1204,31 +1220,25 @@ impl App {
     }
 
     fn next_mode(&self) -> &'static str {
-        if self.plan {
-            "default"
-        } else if self.accept_edits {
-            "plan"
-        } else {
-            "accept-edits"
+        match self.mode.next() {
+            Mode::Plan => "plan",
+            Mode::Build => "build",
         }
     }
 
     fn set_mode(&mut self, mode: &str) -> Action {
-        let normalized = mode.to_ascii_lowercase().replace('_', "-");
-        let (plan, accept_edits, canonical) = match normalized.as_str() {
-            "plan" => (true, false, "plan"),
-            "accept-edits" | "acceptedits" | "accept" => (false, true, "accept-edits"),
-            "default" | "normal" | "ask" => (false, false, "default"),
-            _ => {
-                self.notice(
-                    NoticeKind::Warn,
-                    format!("Unknown mode \"{mode}\". Use default, accept-edits, or plan."),
-                );
-                return Action::None;
-            }
+        let Some(mode) = Mode::from_name(mode) else {
+            self.notice(
+                NoticeKind::Warn,
+                format!("Unknown mode \"{mode}\". Use plan or build."),
+            );
+            return Action::None;
         };
-        self.plan = plan;
-        self.accept_edits = accept_edits;
+        self.mode = mode;
+        let canonical = match mode {
+            Mode::Plan => "plan",
+            Mode::Build => "build",
+        };
         self.next_request += 1;
         let id = format!("req_{}", self.next_request);
         Action::Command {
@@ -1287,20 +1297,7 @@ impl App {
                 }
                 KeyCode::Char('o') => return self.open_models(),
                 KeyCode::Char('s') => return self.open_sessions(),
-                KeyCode::Char('p') => {
-                    let enabled = !self.plan;
-                    self.plan = enabled;
-                    if enabled {
-                        self.accept_edits = false;
-                    }
-                    self.next_request += 1;
-                    let id = format!("req_{}", self.next_request);
-                    return Action::Command {
-                        id,
-                        name: "plan.set".to_string(),
-                        args: json!({ "enabled": enabled }),
-                    };
-                }
+                KeyCode::Char('p') => return self.set_mode(self.next_mode()),
                 KeyCode::Char('r') => {
                     self.modal = Some(Modal::History);
                     self.history_query.clear();
@@ -1975,31 +1972,37 @@ mod tests {
     }
 
     #[test]
-    fn shift_tab_cycles_default_accept_edits_and_plan() {
+    fn default_mode_is_plan() {
+        let app = app();
+        assert_eq!(app.mode, Mode::Plan);
+    }
+
+    #[test]
+    fn shift_tab_toggles_plan_and_build() {
         let mut app = app();
         let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
         let Action::Command { name, args, .. } = action else {
             panic!("expected a mode command");
         };
         assert_eq!(name, "mode.set");
-        assert_eq!(args["mode"], "accept-edits");
-        assert!(app.accept_edits);
+        assert_eq!(args["mode"], "build");
+        assert_eq!(app.mode, Mode::Build);
 
         let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
         let Action::Command { args, .. } = action else {
             panic!("expected a mode command");
         };
         assert_eq!(args["mode"], "plan");
-        assert!(app.plan);
-        assert!(!app.accept_edits);
+        assert_eq!(app.mode, Mode::Plan);
+    }
 
-        let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
-        let Action::Command { args, .. } = action else {
-            panic!("expected a mode command");
-        };
-        assert_eq!(args["mode"], "default");
-        assert!(!app.plan);
-        assert!(!app.accept_edits);
+    #[test]
+    fn mode_command_rejects_accept_edits() {
+        let mut app = app();
+        app.set_composer_text("/mode accept-edits");
+        let action = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(action, Action::None));
+        assert_eq!(app.mode, Mode::Plan);
     }
 
     #[test]
@@ -2085,6 +2088,7 @@ mod tests {
     #[test]
     fn bang_runs_a_shell_command_and_creates_a_tool_card() {
         let mut app = app();
+        app.mode = Mode::Build;
         app.set_composer_text("! echo hi");
         let action = app.handle_key(key(KeyCode::Enter));
         match action {
@@ -2104,7 +2108,7 @@ mod tests {
     #[test]
     fn plan_mode_blocks_bang_shell_commands() {
         let mut app = app();
-        app.plan = true;
+        app.mode = Mode::Plan;
         app.set_composer_text("! rm -rf build");
         let action = app.handle_key(key(KeyCode::Enter));
         assert!(matches!(action, Action::None));

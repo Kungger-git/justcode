@@ -26,17 +26,6 @@ export interface Pricing {
   output: number;
 }
 
-/** A model to try when the active model is unavailable. */
-export interface FallbackTarget {
-  model: string;
-  /** Defaults to the primary endpoint. */
-  baseUrl?: string;
-  /** Defaults to the primary key. */
-  apiKey?: string;
-  /** Context window in tokens, when known. Updates compaction thresholds. */
-  context?: number;
-}
-
 export interface Config {
   model: string;
   baseUrl: string;
@@ -52,23 +41,12 @@ export interface Config {
   showReasoning: boolean;
   reasoningEffort: ReasoningEffort | undefined;
   permissions: Record<string, PermissionMode>;
-  /** Models to try, in order, on the same endpoint as the active model. */
-  fallbackModels: string[];
-  /** Full fallback targets, which may use a different endpoint or key. */
-  fallbacks: FallbackTarget[];
-  /** Also try other free models advertised by the current endpoint. */
-  autoFallback: boolean;
   /** Optional token prices for the status line. Purely informational. */
   pricing?: Pricing;
 }
 
 export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
 export const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
-export const DEFAULT_FALLBACK_MODELS = [
-  "nvidia/nemotron-3-ultra-550b-a55b:free",
-  "google/gemma-4-31b-it:free",
-  "baidu/ernie-5.5-flash-preview:free",
-];
 export const VERSION = "0.1.0";
 
 export function configHome(): string {
@@ -128,9 +106,6 @@ export function defaultConfig(): Config {
       multiedit: "ask",
       bash: "ask",
     },
-    fallbackModels: [...DEFAULT_FALLBACK_MODELS],
-    fallbacks: [],
-    autoFallback: true,
   };
 }
 
@@ -174,20 +149,6 @@ function openRouterKey(
 }
 
 /**
- * Built-in fallbacks are OpenRouter model ids. Do not try them against a
- * different endpoint (a local server, for example); discovery handles those.
- */
-function dropForeignDefaults(config: Config): void {
-  if (isOpenRouter(config.baseUrl)) return;
-  if (
-    config.fallbackModels.length === DEFAULT_FALLBACK_MODELS.length &&
-    config.fallbackModels.every((model, index) => model === DEFAULT_FALLBACK_MODELS[index])
-  ) {
-    config.fallbackModels = [];
-  }
-}
-
-/**
  * Fill in the OpenRouter key when the active endpoint is OpenRouter and no
  * explicit key is configured. Call this after applying command-line flags,
  * since `--base-url` can change the endpoint after config is loaded.
@@ -196,7 +157,6 @@ export function applyOpenRouterKey(
   config: Config,
   options: { home?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {},
 ): void {
-  dropForeignDefaults(config);
   if (!isOpenRouter(config.baseUrl)) return;
   if (config.apiKey?.trim()) return;
   const env = options.env ?? process.env;
@@ -236,53 +196,6 @@ function merge(base: Config, override: Record<string, unknown>): Config {
         permissions[tool] = mode;
       }
       next.permissions = permissions;
-      continue;
-    }
-    if (key === "fallbackModels") {
-      if (!Array.isArray(value)) {
-        throw new Error("fallbackModels must be an array of model ids.");
-      }
-      next.fallbackModels = value
-        .map((model) => (typeof model === "string" ? model.trim() : ""))
-        .filter((model) => model.length > 0);
-      continue;
-    }
-    if (key === "fallbacks") {
-      if (!Array.isArray(value)) throw new Error("fallbacks must be an array.");
-      next.fallbacks = value.map((entry, index) => {
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-          throw new Error(`fallbacks[${index}] must be an object with a model id.`);
-        }
-        const item = entry as Record<string, unknown>;
-        if (typeof item.model !== "string" || item.model.trim().length === 0) {
-          throw new Error(`fallbacks[${index}].model must be a non-empty string.`);
-        }
-        const target: FallbackTarget = { model: item.model.trim() };
-        if (item.baseUrl !== undefined) {
-          if (typeof item.baseUrl !== "string" || item.baseUrl.trim().length === 0) {
-            throw new Error(`fallbacks[${index}].baseUrl must be a non-empty string.`);
-          }
-          target.baseUrl = item.baseUrl.trim().replace(/\/+$/, "");
-        }
-        if (item.apiKey !== undefined) {
-          if (typeof item.apiKey !== "string") {
-            throw new Error(`fallbacks[${index}].apiKey must be a string.`);
-          }
-          target.apiKey = item.apiKey;
-        }
-        if (item.context !== undefined) {
-          if (typeof item.context !== "number" || !Number.isFinite(item.context) || item.context <= 0) {
-            throw new Error(`fallbacks[${index}].context must be a positive number.`);
-          }
-          target.context = Math.floor(item.context);
-        }
-        return target;
-      });
-      continue;
-    }
-    if (key === "autoFallback") {
-      if (typeof value !== "boolean") throw new Error("autoFallback must be true or false.");
-      next.autoFallback = value;
       continue;
     }
     if (key === "pricing") {
@@ -373,22 +286,10 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): Config
     }
     config.reasoningEffort = effort;
   }
-  const fallbackModels = lookup("JUSTCODE_FALLBACK_MODELS");
-  if (fallbackModels) {
-    config.fallbackModels = fallbackModels
-      .split(",")
-      .map((model) => model.trim())
-      .filter((model) => model.length > 0);
-  }
-  const autoFallback = lookup("JUSTCODE_AUTO_FALLBACK");
-  if (autoFallback === "0" || autoFallback === "false") config.autoFallback = false;
-  if (autoFallback === "1" || autoFallback === "true") config.autoFallback = true;
-
   if (!config.apiKey?.trim() && isOpenRouter(config.baseUrl)) {
     const key = openRouterKey(env, fileEnv);
     if (key) config.apiKey = key;
   }
 
-  dropForeignDefaults(config);
   return config;
 }

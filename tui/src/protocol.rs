@@ -53,8 +53,6 @@ pub enum Event {
         #[serde(default)]
         plan: bool,
         #[serde(default)]
-        accept_edits: bool,
-        #[serde(default)]
         yolo: bool,
         #[serde(default)]
         reasoning: bool,
@@ -141,8 +139,6 @@ pub enum Event {
         api_key: bool,
         #[serde(default)]
         plan: bool,
-        #[serde(default)]
-        accept_edits: bool,
         #[serde(default)]
         yolo: bool,
         #[serde(default)]
@@ -249,18 +245,18 @@ mod tests {
     #[test]
     fn parses_mode_git_and_cost_state() {
         let state: Event = serde_json::from_str(
-            r#"{"type":"state","model":"m","accept_edits":true,"mode":"acceptEdits","reasoning_effort":"high","git_branch":"main","git_dirty":true}"#,
+            r#"{"type":"state","model":"m","plan":true,"mode":"plan","reasoning_effort":"high","git_branch":"main","git_dirty":true}"#,
         )
         .unwrap();
         match state {
             Event::State {
-                accept_edits,
+                plan,
                 reasoning_effort,
                 git_branch,
                 git_dirty,
                 ..
             } => {
-                assert!(accept_edits);
+                assert!(plan);
                 assert_eq!(reasoning_effort.as_deref(), Some("high"));
                 assert_eq!(git_branch.as_deref(), Some("main"));
                 assert!(git_dirty);

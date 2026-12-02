@@ -2,7 +2,7 @@ export const site = {
   name: "justcode",
   tagline: "Just code.",
   description:
-    "A full-screen terminal coding assistant with inline diffs, plan mode, and automatic model fallback. Bring any OpenAI-compatible endpoint. No accounts, no telemetry.",
+    "A full-screen terminal coding assistant with inline diffs, plan/build modes, and permission prompts. Bring any OpenAI-compatible endpoint. No accounts, no telemetry.",
   url: process.env.NEXT_PUBLIC_SITE_URL ?? "https://justcode-ai.vercel.app",
   repo: "https://github.com/Kungger-git/justcode",
   repoBranch: "master",

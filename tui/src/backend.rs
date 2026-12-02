@@ -26,11 +26,8 @@ pub struct BackendOptions {
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub api_key: Option<String>,
-    pub fallback_models: Vec<String>,
-    pub auto_fallback: bool,
     pub yolo: bool,
     pub plan: bool,
-    pub accept_edits: bool,
     pub reasoning: bool,
     pub reasoning_effort: Option<String>,
     pub resume: Option<String>,
@@ -123,22 +120,13 @@ impl Backend {
         if let Some(api_key) = options.api_key.as_deref() {
             command.arg("--api-key").arg(api_key);
         }
-        for model in &options.fallback_models {
-            command.arg("--fallback-model").arg(model);
-        }
-        if options.auto_fallback {
-            command.arg("--auto-fallback");
-        } else {
-            command.arg("--no-auto-fallback");
-        }
         if options.yolo {
             command.arg("--yolo");
         }
         if options.plan {
             command.arg("--plan");
-        }
-        if options.accept_edits {
-            command.arg("--accept-edits");
+        } else {
+            command.arg("--build");
         }
         if options.reasoning {
             command.arg("--reasoning");

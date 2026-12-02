@@ -24,11 +24,9 @@ justcode --cli "fix the failing test"
 - Composer conveniences: `@file` attachments with fuzzy completion, `!command` shell mode,
   reverse history search, `$EDITOR` integration, and Markdown slash commands.
 - Streaming responses, reasoning display, tool calling, permission prompts, sessions,
-  context compaction, and plan/accept-edits modes.
-- Automatic model fallback: when the active model is rate-limited or missing, justcode
-  moves to another configured or free model without duplicating output.
-- OpenRouter defaults: `deepseek/deepseek-v4.1-flash-1017` plus free fallbacks, with the API
-  key read from `OPENROUTER_KEY` in `~/.env`.
+  context compaction, and plan/build modes.
+- OpenRouter defaults: `deepseek/deepseek-v4.1-flash-1017`, with the API key read from
+  `OPENROUTER_KEY` in `~/.env`.
 - Tools: `read`, `write`, `edit`, `multiedit`, `bash`, `grep`, `glob`, `ls`, `todo`.
 - Sessions and input history persist between runs in SQLite.
 - No app-imposed message caps, metering, or paywalls.
@@ -58,11 +56,10 @@ justcode defaults to OpenRouter, using DeepSeek V4.1 Flash:
 
 - Base URL: `https://openrouter.ai/api/v1`
 - Model: `deepseek/deepseek-v4.1-flash-1017`
-- Fallbacks: other current free coding models (Nemotron Ultra, Gemma 4, ERNIE Flash)
 
 This model is paid (roughly $0.02 per million input tokens and $0.20 per million output
-tokens). If it is unavailable, justcode falls back to the free models above instead of
-failing.
+tokens). Pick a different model with `--model`, `/model`, or the TUI picker if it is
+unavailable.
 
 Put the key in `~/.env`:
 
@@ -123,28 +120,6 @@ JUSTCODE_BASE_URL=http://127.0.0.1:8000/v1 justcode --cli -m local-model -y "hel
 If the endpoint returns 401 or 403, set `apiKey`/`--api-key`, or point justcode at an
 endpoint that does not require authentication.
 
-### Model fallbacks
-
-justcode can move to another working model automatically when the active one is
-unavailable. A model is considered unavailable on 400, 401, 402, 403, 404, 408, 409, 422,
-429, or 5xx responses, and on network failures. If a model has already streamed part of an
-answer, justcode reports the error instead of switching, so output is never duplicated.
-
-```bash
-# Try these models in order on the same endpoint.
-justcode --fallback-model nvidia/nemotron-3-ultra-550b-a55b:free \
-         --fallback-model google/gemma-4-31b-it:free
-
-# Or use a different endpoint and key for a fallback via config (see below).
-```
-
-By default `autoFallback` is on: if no configured fallback works, justcode asks the current
-endpoint for `/models` and tries other models. With an API key configured it only considers
-models whose id contains `free`, so a fallback cannot quietly start charging you; a keyless
-endpoint (typically local) may try any chat model. Set `--no-auto-fallback` or
-`"autoFallback": false` to disable discovery. After a switch, the TUI shows a notice and
-the header updates to the new model; `/models` then lists that endpoint's models.
-
 ### Reasoning effort
 
 Reasoning models such as DeepSeek V4.1 trade latency and cost for more thinking. Choose
@@ -176,8 +151,8 @@ in the background; the connection dot in the header turns green when `/models` r
 | `Ctrl+O` / `Ctrl+S` | model picker / session picker |
 | `Ctrl+R` | search prompt history |
 | `Ctrl+G` | edit the prompt in `$VISUAL` / `$EDITOR` |
-| `Shift+Tab` | cycle default → accept-edits → plan |
-| `Ctrl+P` | toggle plan mode |
+| `Shift+Tab` | toggle Plan / Build mode |
+| `Ctrl+P` | toggle Plan / Build mode |
 | `Ctrl+Y` | toggle reasoning display |
 | `Ctrl+T` | cycle colour themes |
 | `Ctrl+L` | clear the transcript |
@@ -189,7 +164,7 @@ shell command directly. Permission dialogs preview the exact file diff or shell 
 offer allow once, allow for the session, or deny. When a turn finishes while the terminal is
 unfocused, justcode sends a desktop notification (`notify-send`, with an OSC fallback).
 
-The status bar shows the current mode (`PLAN`, `ACCEPT EDITS`, `YOLO`, reasoning effort), the
+The status bar shows the current mode (`PLAN`, `BUILD`, `YOLO`, reasoning effort), the
 git branch with `*` when tracked files have changes, and an estimated session cost when
 `pricing` is configured.
 
@@ -224,8 +199,8 @@ total, workspace only). The `@` popup ranks files with a fuzzy match.
 
 ![Help dialog listing keys and the active connection](docs/screenshots/help.png)
 
-Themes: `mono` (default), `justcode`, and `midnight`. Select one with `--theme` or
-`Ctrl+T`.
+Themes: `mono` (default, monochrome chrome with colored accents), `justcode`, and
+`midnight`. Select one with `--theme` or `Ctrl+T`.
 
 Backend selection can be overridden with `--backend <path/to/src/rpc.ts>` or
 `JUSTCODE_BACKEND`. `JUSTCODE_TUI` selects the TUI binary for the `justcode` launcher.
@@ -241,12 +216,12 @@ justcode --cli "fix the failing test"  # one request, then exit
 justcode --cli -p "summarize src"      # print mode: answer on stdout, progress on stderr
 justcode --cli -c                      # continue the latest session in this directory
 justcode --cli --resume ses_abc123     # resume a specific session
-justcode --cli --plan "refactor?"      # start read-only
-justcode --cli --accept-edits "fix it" # auto-approve file writes
+justcode --cli --plan "refactor?"      # start read-only (the default)
+justcode --cli --build "fix it"        # allow writes and commands after approval
 justcode --cli -y "format the repo"    # auto-approve tools (careful)
 ```
 
-Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--accept-edits`,
+Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--build`,
 `--list`, `-h/--help`, `-v/--version`.
 
 ### Slash commands
@@ -261,7 +236,7 @@ Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--accept
 | `/sessions` | list saved sessions |
 | `/resume <id>` | switch to a saved session |
 | `/plan` | toggle read-only plan mode |
-| `/mode [name]` | set `default`, `accept-edits`, or `plan` |
+| `/mode [name]` | set `plan` or `build` |
 | `/commands` | list custom Markdown commands |
 | `/cost` | token totals and estimated context |
 | `/init` | generate a `JUSTCODE.md` for this repository |
@@ -293,9 +268,9 @@ Custom commands discovered from the same directories work as `/name arguments`.
 | `todo` | keep a short task list | allow |
 
 When a tool needs approval you can allow it once, allow it for the session, or deny it.
-`--yolo` (or `/yolo`) skips prompts. Accept-edits mode (`--accept-edits`, `/mode
-accept-edits`, or `Shift+Tab`) auto-approves `write`, `edit`, and `multiedit` while still
-asking for `bash`. Plan mode blocks every non-read-only tool.
+justcode starts in Plan mode, which blocks every non-read-only tool. Switch to Build mode
+(`--build`, `/mode build`, or `Shift+Tab`) to let writes, edits, and bash ask first.
+`--yolo` (or `/yolo`) skips prompts entirely.
 
 ## Configuration
 
@@ -313,20 +288,7 @@ asking for `bash`. Plan mode blocks every non-read-only tool.
   "allowOutsideWorkspace": false,
   "showReasoning": false,
   "reasoningEffort": "high",
-  "fallbackModels": [
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "google/gemma-4-31b-it:free",
-    "baidu/ernie-5.5-flash-preview:free"
-  ],
-  "autoFallback": true,
   "pricing": { "input": 0.02, "output": 0.2 },
-  "fallbacks": [
-    {
-      "model": "qwen2.5-coder:14b",
-      "baseUrl": "http://127.0.0.1:11434/v1",
-      "context": 32768
-    }
-  ],
   "permissions": {
     "read": "allow",
     "glob": "allow",
@@ -345,15 +307,8 @@ Leave `apiKey` empty (or omit it) for endpoints that do not need one; with OpenR
 key is picked up from `OPENROUTER_KEY` in `~/.env`. Environment overrides:
 `JUSTCODE_MODEL`, `JUSTCODE_BASE_URL`, `JUSTCODE_API_KEY`, `JUSTCODE_MAX_TOKENS`,
 `JUSTCODE_YOLO=1`, `JUSTCODE_SHOW_REASONING=1`, `JUSTCODE_REASONING_EFFORT`
-(`none`, `minimal`, `low`, `medium`, `high`, or `max`), `JUSTCODE_FALLBACK_MODELS`
-(comma-separated), `JUSTCODE_AUTO_FALLBACK=0|1`, and the OpenRouter key variables
+(`none`, `minimal`, `low`, `medium`, `high`, or `max`), and the OpenRouter key variables
 `OPENROUTER_KEY` / `OPENROUTER_API_KEY`.
-
-`fallbacks` entries may specify their own `baseUrl`, `apiKey`, and `context` (tokens);
-omitted values inherit the primary endpoint and its context window. `--fallback-model`
-adds models on the primary endpoint, while `--no-auto-fallback` disables free-model
-discovery. Discovered models update the compaction threshold from their advertised context
-window.
 
 `pricing` is optional. It records token prices per million tokens purely so the status bar
 can show an estimated session cost; no accounting or enforcement is attached to it. Omit
@@ -371,14 +326,12 @@ justcode imposes no limits of its own. It sends every request you make.
 
 Hosted endpoints may enforce their own quotas. When one is exhausted the gateway usually
 returns HTTP 429; justcode shows the message and reset time it receives. Switch models with
-`/models` and `/model`, configure `fallbackModels`/`fallbacks` so justcode moves to a
-working model automatically, or run an open-weights model locally to remove upstream limits
+`/models` and `/model`, or run an open-weights model locally to remove upstream limits
 entirely.
 
-OpenRouter sets an account-wide daily request limit for `:free` models. Falling back to
-another free model does not bypass that limit, and agent runs with several tool calls use
-several requests. Wait for the reset, use a paid model, or add credits to OpenRouter to
-raise the free-model cap.
+OpenRouter sets an account-wide daily request limit for `:free` models. Agent runs with
+several tool calls use several requests. Wait for the reset, use a paid model, or add
+credits to OpenRouter to raise the free-model cap.
 
 ## Safety
 
@@ -408,7 +361,7 @@ src/dotenv.ts       reads ~/.env and ./.env without touching process.env
 src/agent.ts        the tool loop: stream -> tool calls -> results -> repeat
 src/provider.ts     OpenAI-compatible SSE client, retries, 429 handling
 src/session.ts      conversation state, SQLite persistence, auto-compaction
-src/permissions.ts  allow / ask / deny policy, accept-edits, and plan mode
+src/permissions.ts  allow / ask / deny policy, plan and build modes
 src/commands.ts     custom Markdown slash commands
 src/mentions.ts     @file attachment expansion and the fuzzy file list
 src/git.ts          branch and dirty-state lookup for the status bar

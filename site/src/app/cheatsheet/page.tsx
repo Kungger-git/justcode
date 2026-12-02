@@ -38,9 +38,9 @@ export default function CheatsheetPage() {
             Modes
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-dim">
-            <span className="keycap">Shift</span>+<span className="keycap">Tab</span> cycles
-            default → accept-edits → plan. <span className="keycap">Ctrl</span>+
-            <span className="keycap">P</span> toggles plan. YOLO is available from{" "}
+            <span className="keycap">Shift</span>+<span className="keycap">Tab</span> toggles
+            Plan / Build. <span className="keycap">Ctrl</span>+
+            <span className="keycap">P</span> toggles it directly. YOLO is available from{" "}
             <code className="font-mono text-fg">/yolo</code> or{" "}
             <code className="font-mono text-fg">--yolo</code>.
           </p>

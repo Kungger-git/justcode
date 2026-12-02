@@ -17,7 +17,7 @@ Type `/` in the TUI to open the popup, or use the same names in the CLI.
 | `/sessions` | List saved sessions |
 | `/resume <id>` | Switch to a saved session |
 | `/plan` | Toggle read-only plan mode |
-| `/mode [name]` | Set `default`, `accept-edits`, `plan`, or `yolo` |
+| `/mode [name]` | Set `plan` or `build` |
 | `/commands` | List custom Markdown commands |
 | `/cost` | Token totals and estimated context |
 | `/init` | Generate a `JUSTCODE.md` for this repository |
@@ -32,7 +32,6 @@ Type `/` in the TUI to open the popup, or use the same names in the CLI.
 ## Notes
 
 - `/model` without an id opens the model picker in the TUI.
-- `/models` reflects the current endpoint, so it changes after an automatic fallback.
 - `/init` writes a project instruction file that is read automatically on later turns.
 - `/think` accepts `none`, `minimal`, `low`, `medium`, `high`, and `max`; `off` aliases `none`, and
   `auto`/`default` resets to the model default.

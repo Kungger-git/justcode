@@ -9,7 +9,7 @@ import { site } from "@/lib/site";
 export const metadata: Metadata = {
   title: "Wiki",
   description:
-    "Installation, configuration, TUI keybindings, CLI reference, tools, permissions, model fallbacks, and troubleshooting for justcode.",
+    "Installation, configuration, TUI keybindings, CLI reference, tools, permissions, retries, and troubleshooting for justcode.",
   alternates: { canonical: "/wiki/" },
 };
 

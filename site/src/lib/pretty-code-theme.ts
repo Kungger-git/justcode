@@ -12,23 +12,23 @@ export const prettyCodeTheme = {
     },
     {
       scope: ["keyword", "storage.type", "storage.modifier", "keyword.control"],
-      settings: { foreground: "#f5f5f5" },
+      settings: { foreground: "#5cc8ff" },
     },
     {
       scope: ["string", "string.quoted", "constant.other.symbol"],
-      settings: { foreground: "#bebebe" },
+      settings: { foreground: "#84d672" },
     },
     {
       scope: ["constant.numeric", "constant.language", "constant.character"],
-      settings: { foreground: "#dcdcdc" },
+      settings: { foreground: "#e6c07b" },
     },
     {
       scope: ["entity.name.function", "support.function", "meta.function-call"],
-      settings: { foreground: "#f0f0f0" },
+      settings: { foreground: "#be95dc" },
     },
     {
       scope: ["entity.name.type", "support.type", "entity.name.class", "support.class"],
-      settings: { foreground: "#c8c8c8" },
+      settings: { foreground: "#5cc8ff" },
     },
     {
       scope: ["variable", "variable.other", "entity.name.variable"],
@@ -40,17 +40,17 @@ export const prettyCodeTheme = {
     },
     {
       scope: ["entity.name.tag", "support.type.property-name"],
-      settings: { foreground: "#e0e0e0" },
+      settings: { foreground: "#be95dc" },
     },
     {
       scope: ["markup.heading", "markup.heading.markdown"],
-      settings: { foreground: "#f5f5f5", fontStyle: "bold" },
+      settings: { foreground: "#5cc8ff", fontStyle: "bold" },
     },
     { scope: ["markup.bold"], settings: { fontStyle: "bold" } },
     { scope: ["markup.italic"], settings: { fontStyle: "italic" } },
     {
       scope: ["invalid"],
-      settings: { foreground: "#ffffff", fontStyle: "underline" },
+      settings: { foreground: "#f07178", fontStyle: "underline" },
     },
   ],
 };

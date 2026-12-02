@@ -116,7 +116,7 @@ const addFeature: Scenario = {
     },
     {
       type: "assistant",
-      text: "Files I'd touch:\n\n- `src/ratelimit.ts` — bucket, `acquire()`, `AbortSignal` support\n- `src/provider.ts` — await a token before each request\n- `test/ratelimit.test.ts` — burst, refill, abort\n- `README.md` — document `requestsPerMinute`\n\nNo writes yet — plan mode is read-only. Press **Shift+Tab** to move to accept-edits, then ask me to apply it.",
+      text: "Files I'd touch:\n\n- `src/ratelimit.ts` — bucket, `acquire()`, `AbortSignal` support\n- `src/provider.ts` — await a token before each request\n- `test/ratelimit.test.ts` — burst, refill, abort\n- `README.md` — document `requestsPerMinute`\n\nNo writes yet — plan mode is read-only. Press **Shift+Tab** to switch to Build, then ask me to apply it.",
     },
     { type: "notice", text: "plan mode · non-read-only tools are blocked", tone: "warn" },
   ],
@@ -151,16 +151,19 @@ const explainRepo: Scenario = {
   ],
 };
 
-const fallback: Scenario = {
-  id: "fallback",
-  keywords: ["fallback", "429", "rate limited", "rate-limited", "switch model", "free model"],
+const rateLimit: Scenario = {
+  id: "rate-limit",
+  keywords: ["fallback", "429", "rate limited", "rate-limited", "free model", "quota"],
   steps: [
     { type: "notice", text: "429 · openrouter.ai · free-model daily limit reached", tone: "warn" },
-    { type: "assistant", text: "The active model is rate-limited. I'll move to the next configured fallback without replaying the stream." },
-    { type: "model", model: "nvidia/nemotron-3-ultra-550b-a55b:free" },
-    { type: "notice", text: "model → nvidia/nemotron-3-ultra-550b-a55b:free", tone: "ok" },
-    { type: "assistant", text: "Now running on **Nemotron Ultra**. The conversation, tool history, and pending turn are unchanged; the header reflects the new model and `/models` lists this endpoint's models." },
-    { type: "assistant", text: "A switch only happens before output starts, so you never get a duplicated partial answer. With a key configured, discovery only considers models whose id contains `free` — a fallback cannot quietly start charging you." },
+    {
+      type: "assistant",
+      text: "The model is rate-limited, so this request stopped. justcode does not switch models on its own. Pick another model with `/model` or the TUI picker, then send the prompt again.",
+    },
+    {
+      type: "assistant",
+      text: "Your conversation, tool history, and pending turn are unchanged. The reset time from the endpoint is shown above when it provides one.",
+    },
   ],
 };
 
@@ -218,12 +221,12 @@ const generic: Scenario = {
   steps: [
     {
       type: "assistant",
-      text: "This browser demo is scripted, so I can't run that exact prompt. Try one of these:\n\n- `fix the failing test`\n- `add rate limiting`\n- `explain this repo`\n- `show the 429 fallback`\n- `/review` for a custom command\n\nSlash commands, `@file` mentions, and `!shell` also work in the demo.",
+      text: "This browser demo is scripted, so I can't run that exact prompt. Try one of these:\n\n- `fix the failing test`\n- `add rate limiting`\n- `explain this repo`\n- `show a 429 error`\n- `/review` for a custom command\n\nSlash commands, `@file` mentions, and `!shell` also work in the demo.",
     },
   ],
 };
 
-export const SCENARIOS: Scenario[] = [fixTest, addFeature, explainRepo, fallback, review, init, generic];
+export const SCENARIOS: Scenario[] = [fixTest, addFeature, explainRepo, rateLimit, review, init, generic];
 
 export const COST_TEXT =
   "Session usage:\n\n| | tokens |\n| --- | --- |\n| input | 18,432 |\n| output | 1,318 |\n| context | 57% of 32.0k |\n\nEstimated cost: **$0.0042**. Pricing is display-only — justcode never meters or enforces limits.";

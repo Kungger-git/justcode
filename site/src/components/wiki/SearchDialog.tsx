@@ -157,7 +157,7 @@ export function SearchDialog({ open, onClose }: { open: boolean; onClose: () => 
             <div className="px-3 py-6 text-center text-sm text-dim">
               Search pages, commands, configuration keys, and troubleshooting.
               <div className="mt-3 flex flex-wrap justify-center gap-2">
-                {["installation", "fallbacks", "permissions", "429"].map((term) => (
+                {["installation", "retries", "permissions", "429"].map((term) => (
                   <button
                     key={term}
                     type="button"

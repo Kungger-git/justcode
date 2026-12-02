@@ -49,8 +49,8 @@ const svg = `
 
   <!-- headline -->
   <text x="92" y="300" font-family="monospace" font-size="96" font-weight="bold" fill="#dcdcdc" letter-spacing="-4">Just code<tspan fill="#f5f5f5">.</tspan></text>
-  <text x="96" y="348" font-family="monospace" font-size="21" fill="#9a9a9a">A terminal coding assistant with inline diffs, plan mode,</text>
-  <text x="96" y="380" font-family="monospace" font-size="21" fill="#9a9a9a">and automatic model fallback.</text>
+  <text x="96" y="348" font-family="monospace" font-size="21" fill="#9a9a9a">A terminal coding assistant with inline diffs,</text>
+  <text x="96" y="380" font-family="monospace" font-size="21" fill="#9a9a9a">plan/build modes, and permission prompts.</text>
   <text x="96" y="424" font-family="monospace" font-size="18" fill="#bebebe">No accounts. No telemetry. Any OpenAI-compatible endpoint.</text>
 
   <!-- install pill -->
@@ -69,7 +69,7 @@ const svg = `
     <rect x="754" y="486" width="122" height="24" rx="12" fill="none" stroke="#373737"/>
     <text x="815" y="502" text-anchor="middle">plan mode</text>
     <rect x="884" y="486" width="142" height="24" rx="12" fill="none" stroke="#373737"/>
-    <text x="955" y="502" text-anchor="middle">fallback models</text>
+    <text x="955" y="502" text-anchor="middle">retries</text>
     <rect x="1034" y="486" width="100" height="24" rx="12" fill="none" stroke="#373737"/>
     <text x="1084" y="502" text-anchor="middle">no telemetry</text>
   </g>

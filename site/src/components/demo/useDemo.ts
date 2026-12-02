@@ -73,7 +73,8 @@ const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms))
 export function useDemo() {
   const [entries, setEntries] = useState<Entry[]>(INITIAL_ENTRIES);
   const [theme, setTheme] = useState<ThemeName>("mono");
-  const [mode, setMode] = useState<Mode>("default");
+  const [mode, setMode] = useState<Mode>("plan");
+  const [yolo, setYolo] = useState(false);
   const [showReasoning, setShowReasoning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("ready");
@@ -89,7 +90,8 @@ export function useDemo() {
   const rootRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const busyRef = useRef(false);
-  const modeRef = useRef<Mode>("default");
+  const modeRef = useRef<Mode>("plan");
+  const yoloRef = useRef(false);
   const reasoningRef = useRef(false);
   const runCounter = useRef(0);
   const permissionResolve = useRef<((choice: PermissionChoice) => void) | null>(null);
@@ -111,6 +113,10 @@ export function useDemo() {
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  useEffect(() => {
+    yoloRef.current = yolo;
+  }, [yolo]);
 
   useEffect(() => {
     reasoningRef.current = showReasoning;
@@ -231,12 +237,8 @@ export function useDemo() {
         addNotice("plan mode blocked a non-read-only tool", "warn");
         return Promise.resolve("deny");
       }
-      if (
-        current === "yolo" ||
-        (current === "accept-edits" &&
-          (req.tool === "edit" || req.tool === "write" || req.tool === "multiedit"))
-      ) {
-        addNotice(`auto-approved by ${MODE_LABELS[current]} mode`, "ok");
+      if (yoloRef.current) {
+        addNotice("auto-approved by YOLO mode", "ok");
         return Promise.resolve("allow");
       }
       setPermission(req);
@@ -321,18 +323,18 @@ export function useDemo() {
           }
           return;
         case "/plan": {
-          const next: Mode = modeRef.current === "plan" ? "default" : "plan";
+          const next: Mode = modeRef.current === "plan" ? "build" : "plan";
           setMode(next);
           addNotice(`mode → ${MODE_LABELS[next]}`, next === "plan" ? "warn" : "ok");
           return;
         }
         case "/mode": {
-          const next = arg as Mode;
-          if (["default", "accept-edits", "plan", "yolo"].includes(next)) {
+          const next = arg.toLowerCase() as Mode;
+          if (["plan", "build"].includes(next)) {
             setMode(next);
             addNotice(`mode → ${MODE_LABELS[next]}`, next === "plan" ? "warn" : "ok");
           } else {
-            addNotice("usage: /mode default | accept-edits | plan | yolo", "warn");
+            addNotice("usage: /mode plan | build", "warn");
           }
           return;
         }
@@ -365,9 +367,10 @@ export function useDemo() {
           addNotice("transcript cleared", "info");
           return;
         case "/yolo": {
-          const next: Mode = modeRef.current === "yolo" ? "default" : "yolo";
-          setMode(next);
-          addNotice(`mode → ${MODE_LABELS[next]}`, "warn");
+          const next = !yoloRef.current;
+          yoloRef.current = next;
+          setYolo(next);
+          addNotice(`auto-approval ${next ? "on" : "off"}`, next ? "warn" : "info");
           return;
         }
         case "/reasoning": {
@@ -568,7 +571,9 @@ export function useDemo() {
     cancel();
     setEntries(INITIAL_ENTRIES);
     setModel(DEFAULT_MODEL);
-    setMode("default");
+    setMode("plan");
+    setYolo(false);
+    yoloRef.current = false;
     setTheme("mono");
     window.localStorage.setItem("justcode.demo.theme", "mono");
     setUsage({ input: 18432, output: 1318, cost: 0.0042 });
@@ -814,7 +819,7 @@ export function useDemo() {
       }
       if (mod && e.key.toLowerCase() === "p") {
         e.preventDefault();
-        const next: Mode = mode === "plan" ? "default" : "plan";
+        const next: Mode = mode === "plan" ? "build" : "plan";
         setMode(next);
         addNotice(`mode → ${MODE_LABELS[next]}`, next === "plan" ? "warn" : "ok");
         return;
@@ -885,6 +890,7 @@ export function useDemo() {
     entries,
     theme,
     mode,
+    yolo,
     showReasoning,
     busy,
     status,

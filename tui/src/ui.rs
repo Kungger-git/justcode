@@ -6,7 +6,7 @@ use ratatui::widgets::{
     Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 
-use crate::app::{App, Connection, Entry, Modal, NoticeKind, ToolCard, Usage, VERSION};
+use crate::app::{App, Connection, Entry, Modal, Mode, NoticeKind, ToolCard, Usage, VERSION};
 use crate::theme::Theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -432,26 +432,19 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         Layout::horizontal([Constraint::Min(10), Constraint::Length(right_width)]).split(area);
 
     let mut left: Vec<Span<'static>> = Vec::new();
-    if app.plan {
-        left.push(Span::styled(
-            " PLAN ",
-            Style::default()
-                .fg(theme.bg)
-                .bg(theme.warn)
-                .add_modifier(Modifier::BOLD),
-        ));
-        left.push(Span::raw(" "));
-    }
-    if app.accept_edits {
-        left.push(Span::styled(
-            " ACCEPT EDITS ",
-            Style::default()
-                .fg(theme.bg)
-                .bg(theme.success)
-                .add_modifier(Modifier::BOLD),
-        ));
-        left.push(Span::raw(" "));
-    }
+    let mode_color = match app.mode {
+        Mode::Plan => theme.warn,
+        Mode::Build => theme.success,
+    };
+    let mode_label = format!(" {} ", app.mode.label());
+    left.push(Span::styled(
+        mode_label,
+        Style::default()
+            .fg(theme.bg)
+            .bg(mode_color)
+            .add_modifier(Modifier::BOLD),
+    ));
+    left.push(Span::raw(" "));
     if app.yolo {
         left.push(Span::styled(
             " YOLO ",
@@ -1085,12 +1078,8 @@ fn draw_help(frame: &mut Frame, app: &App) {
     key(&mut lines, "Ctrl+O / Ctrl+S", "models / sessions");
     key(&mut lines, "Ctrl+R", "search prompt history");
     key(&mut lines, "Ctrl+G", "edit the prompt in $EDITOR");
-    key(
-        &mut lines,
-        "Shift+Tab",
-        "cycle default / accept-edits / plan",
-    );
-    key(&mut lines, "Ctrl+P", "toggle plan mode");
+    key(&mut lines, "Shift+Tab", "toggle plan / build mode");
+    key(&mut lines, "Ctrl+P", "toggle plan / build mode");
     key(&mut lines, "Ctrl+Y", "toggle reasoning display");
     key(&mut lines, "Ctrl+T", "cycle colour theme");
     key(&mut lines, "Ctrl+L", "clear the transcript");

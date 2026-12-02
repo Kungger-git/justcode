@@ -28,7 +28,7 @@ const NODES: Record<NodeId, { label: string; sub: string; detail: string }> = {
     label: "Provider",
     sub: "src/provider.ts",
     detail:
-      "OpenAI-compatible SSE client with retries, 429 handling, and model fallback. A switch only happens before output starts.",
+      "OpenAI-compatible SSE client with retries and 429 handling. Failed requests back off and retry the same model.",
   },
   tools: {
     label: "Tools",
@@ -40,7 +40,7 @@ const NODES: Record<NodeId, { label: string; sub: string; detail: string }> = {
     label: "Permissions",
     sub: "src/permissions.ts",
     detail:
-      "allow / ask / deny policy, session approvals, accept-edits mode, and read-only plan mode. The TUI renders the exact diff or command preview.",
+      "allow / ask / deny policy, session approvals, and plan/build modes. The TUI renders the exact diff or command preview.",
   },
   session: {
     label: "Session",

@@ -40,8 +40,7 @@ are summarized, as a fraction of the context window:
 
 With the example above, compaction starts around 80% of 200k tokens. `/compact` runs it manually.
 
-Discovered models update the compaction threshold from their advertised context window, so a
-fallback with a smaller window compacts earlier.
+The compaction threshold follows the configured `contextWindow`.
 
 ## Token totals and cost
 

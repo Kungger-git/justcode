@@ -19,7 +19,7 @@ const PROVIDERS: Provider[] = [
     baseUrl: "https://openrouter.ai/api/v1",
     model: "deepseek/deepseek-v4.1-flash-1017",
     keyEnv: "OPENROUTER_KEY",
-    note: "Hosted gateway. The default. Paid primary model with free fallbacks.",
+    note: "Hosted gateway. The default. Paid primary model.",
   },
   {
     id: "vllm",
@@ -82,10 +82,6 @@ export function ProviderConfigGenerator() {
       model,
       baseUrl: provider.baseUrl,
       ...(hasKey ? { apiKey: "" } : {}),
-      fallbackModels: hasKey
-        ? ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"]
-        : [],
-      autoFallback: hasKey,
       contextWindow: 128000,
       compactAt: 0.8,
     },

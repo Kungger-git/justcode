@@ -112,15 +112,15 @@ export default function ArchitecturePage() {
           },
           {
             title: "Permissions",
-            body: "allow / ask / deny, session approvals, accept-edits, and read-only plan mode.",
+            body: "allow / ask / deny, session approvals, plan/build modes, and read-only plan defaults.",
           },
           {
             title: "Sessions",
             body: "SQLite state, token totals, history, and compaction at a fraction of the window.",
           },
           {
-            title: "Fallbacks",
-            body: "Retries, 429 handling, and a model switch that never duplicates output.",
+            title: "Retries",
+            body: "Exponential backoff and 429 handling; the same model is retried before the error surfaces.",
           },
         ].map((card) => (
           <div key={card.title} className="rounded-lg border border-line bg-panel/40 p-4">

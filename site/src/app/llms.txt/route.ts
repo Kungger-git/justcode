@@ -19,7 +19,6 @@ export function GET() {
     "",
     "Key facts:",
     "- Default: OpenRouter with DeepSeek V4.1 Flash (paid, ~$0.02/M input, $0.20/M output).",
-    "- Free fallback models are used when the primary is unavailable.",
     "- No accounts, no metering, no telemetry, no credential database.",
     `- Repository: ${site.repo} (branch: ${site.repoBranch})`,
     `- Install: ${site.install}`,

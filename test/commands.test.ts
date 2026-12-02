@@ -124,22 +124,25 @@ test("file picker ranks direct matches and lists workspace files", () => {
   }
 });
 
-test("accept-edits mode allows file writes but still asks for bash", () => {
+test("plan mode denies writes but allows reads, and build mode asks", () => {
   const config = defaultConfig();
-  const permissions = new PermissionManager(config, false, true);
-  assert.equal(permissions.mode(), "acceptEdits");
-  assert.equal(permissions.decide("write", false), "allow");
-  assert.equal(permissions.decide("edit", false), "allow");
+  const permissions = new PermissionManager(config, true);
+  assert.equal(permissions.mode(), "plan");
+  assert.equal(permissions.decide("write", false), "deny");
+  assert.equal(permissions.decide("edit", false), "deny");
+  assert.equal(permissions.decide("read", true), "allow");
+
+  permissions.setMode("build");
+  assert.equal(permissions.mode(), "build");
+  assert.equal(permissions.decide("write", false), "ask");
   assert.equal(permissions.decide("bash", false), "ask");
 
   permissions.setMode("plan");
   assert.equal(permissions.mode(), "plan");
   assert.equal(permissions.decide("write", false), "deny");
-  assert.equal(permissions.decide("read", true), "allow");
 
-  permissions.setMode("default");
-  assert.equal(permissions.mode(), "default");
-  assert.equal(permissions.decide("write", false), "ask");
+  assert.equal(permissions.setMode("accept-edits"), false);
+  assert.equal(permissions.mode(), "plan");
 });
 
 test("pricing config is validated and can clear", () => {

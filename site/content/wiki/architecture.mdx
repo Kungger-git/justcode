@@ -22,7 +22,7 @@ src/dotenv.ts       reads ~/.env and ./.env without touching process.env
 src/agent.ts        the tool loop: stream → tool calls → results → repeat
 src/provider.ts     OpenAI-compatible SSE client, retries, 429 handling
 src/session.ts      conversation state, SQLite persistence, auto-compaction
-src/permissions.ts  allow / ask / deny policy, accept-edits, and plan mode
+src/permissions.ts  allow / ask / deny policy, plan and build modes
 src/commands.ts     custom Markdown slash commands
 src/mentions.ts     @file attachment expansion and the fuzzy file list
 src/git.ts          branch and dirty-state lookup for the status bar
@@ -70,22 +70,20 @@ the endpoint's business.
 
 - Per-tool `allow` / `ask` / `deny`.
 - Session-wide approvals.
-- `accept-edits` mode (auto-approve file writes, still ask for bash).
-- `plan` mode (block every non-read-only tool).
+- `build` mode (writes, edits, and bash ask first).
+- `plan` mode (the default; blocks every non-read-only tool).
 
 Writes are confined to the workspace unless `allowOutsideWorkspace` is enabled.
 
 ## Sessions and compaction
 
 `src/session.ts` owns conversation state, SQLite persistence, token totals, and auto-compaction.
-Compaction triggers at `compactAt` of the context window; discovered models update the window from
-their advertised context.
+Compaction triggers at `compactAt` of the context window.
 
-## Fallbacks
+## Retries
 
-`src/provider.ts` handles retries, 429 responses, and model fallback. A switch only happens before
-output starts, so a partial answer is never duplicated. See
-[Model fallbacks](/wiki/model-fallbacks/).
+`src/provider.ts` handles retries and 429 responses. Failed requests back off and reuse the same
+model; the error surfaces when retries are exhausted, so a partial answer is never duplicated.
 
 ## Why Rust and Node
 

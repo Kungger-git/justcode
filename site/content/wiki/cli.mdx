@@ -13,8 +13,8 @@ justcode --cli "fix the failing test"  # one request, then exit
 justcode --cli -p "summarize src"      # print mode: answer on stdout, progress on stderr
 justcode --cli -c                      # continue the latest session in this directory
 justcode --cli --resume ses_abc123     # resume a specific session
-justcode --cli --plan "refactor?"      # start read-only
-justcode --cli --accept-edits "fix it" # auto-approve file writes
+justcode --cli --plan "refactor?"      # start read-only (the default)
+justcode --cli --build "fix it"        # allow writes and commands after approval
 justcode --cli -y "format the repo"    # auto-approve tools (careful)
 ```
 
@@ -25,8 +25,8 @@ justcode --cli -y "format the repo"    # auto-approve tools (careful)
 | `--verbose` | Show full tool output |
 | `--reasoning` | Show the reasoning stream |
 | `--reasoning-effort <level>` | `none`, `minimal`, `low`, `medium`, `high`, `max` |
-| `--accept-edits` | Auto-approve file writes |
-| `--plan` | Start in read-only plan mode |
+| `--build` | Start in build mode; writes, edits, and bash ask first |
+| `--plan` | Start in read-only plan mode (the default) |
 | `-y`, `--yolo` | Auto-approve all tools |
 | `--list` | List saved sessions |
 | `-h`, `--help` | Show help |

@@ -32,11 +32,8 @@ interface RpcArgs {
   model: string | undefined;
   baseUrl: string | undefined;
   apiKey: string | undefined;
-  fallbackModels: string[];
-  autoFallback: boolean | undefined;
   yolo: boolean;
   plan: boolean;
-  acceptEdits: boolean;
   reasoning: boolean;
   reasoningEffort: ReasoningEffort | undefined;
   resume: string | true | undefined;
@@ -49,11 +46,8 @@ function parseArgs(argv: string[]): RpcArgs {
     model: undefined,
     baseUrl: undefined,
     apiKey: undefined,
-    fallbackModels: [],
-    autoFallback: undefined,
     yolo: false,
-    plan: false,
-    acceptEdits: false,
+    plan: true,
     reasoning: false,
     reasoningEffort: undefined,
     resume: undefined,
@@ -76,29 +70,6 @@ function parseArgs(argv: string[]): RpcArgs {
       case "--api-key":
         args.apiKey = argv[++i];
         break;
-      case "--fallback-model": {
-        const model = argv[++i];
-        if (model) args.fallbackModels.push(model);
-        break;
-      }
-      case "--fallback-models": {
-        const list = argv[++i];
-        if (list) {
-          args.fallbackModels.push(
-            ...list
-              .split(",")
-              .map((model) => model.trim())
-              .filter((model) => model.length > 0),
-          );
-        }
-        break;
-      }
-      case "--auto-fallback":
-        args.autoFallback = true;
-        break;
-      case "--no-auto-fallback":
-        args.autoFallback = false;
-        break;
       case "-y":
       case "--yolo":
         args.yolo = true;
@@ -106,8 +77,8 @@ function parseArgs(argv: string[]): RpcArgs {
       case "--plan":
         args.plan = true;
         break;
-      case "--accept-edits":
-        args.acceptEdits = true;
+      case "--build":
+        args.plan = false;
         break;
       case "--reasoning":
         args.reasoning = true;
@@ -347,8 +318,6 @@ try {
 if (args.model) config.model = args.model;
 if (args.baseUrl) config.baseUrl = args.baseUrl.replace(/\/+$/, "");
 if (args.apiKey) config.apiKey = args.apiKey;
-if (args.fallbackModels.length > 0) config.fallbackModels = args.fallbackModels;
-if (args.autoFallback !== undefined) config.autoFallback = args.autoFallback;
 if (args.yolo) config.yolo = true;
 if (args.reasoning) config.showReasoning = true;
 if (args.reasoningEffort !== undefined) config.reasoningEffort = args.reasoningEffort;
@@ -357,7 +326,7 @@ applyOpenRouterKey(config, { cwd });
 const provider = createProvider(config);
 
 const tools: Tool[] = createTools();
-const permissions = new PermissionManager(config, args.plan, args.acceptEdits);
+const permissions = new PermissionManager(config, args.plan);
 const ui = new RpcUI(cwd, config);
 
 let session: Session;
@@ -380,25 +349,6 @@ if (args.model) {
   config.model = session.model;
 }
 provider.setModel(config.model);
-
-provider.onSwitch = (target, previousModel, reason) => {
-  config.model = target.model;
-  config.baseUrl = target.baseUrl;
-  config.apiKey = target.apiKey;
-  if (target.context && target.context > 0) config.contextWindow = target.context;
-  session.model = target.model;
-  session.save();
-  const detail = reason instanceof Error ? reason.message : String(reason ?? "");
-  emit({
-    type: "notice",
-    text:
-      `Model "${previousModel}" is unavailable` +
-      (detail ? ` (${detail.slice(0, 160)})` : "") +
-      `. Switched to "${target.model}".`,
-  });
-  emit({ type: "model", model: target.model });
-  emitState();
-};
 
 let agent = new Agent({ provider, tools, permissions, session, config, ui });
 
@@ -427,7 +377,6 @@ function stateValue(): Record<string, unknown> {
     endpoint: config.baseUrl,
     api_key: Boolean(config.apiKey),
     plan: permissions.isPlanMode(),
-    accept_edits: permissions.isAcceptEdits(),
     mode: permissions.mode(),
     yolo: config.yolo,
     reasoning: config.showReasoning,
@@ -476,7 +425,6 @@ emit({
   connected: false,
   session: sessionValue(),
   plan: permissions.isPlanMode(),
-  accept_edits: permissions.isAcceptEdits(),
   mode: permissions.mode(),
   yolo: config.yolo,
   reasoning: config.showReasoning,
@@ -626,7 +574,7 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
       case "mode.set": {
         const mode = stringArg(commandArgs, "mode").trim();
         if (!permissions.setMode(mode)) {
-          throw new Error(`Unknown mode "${mode}". Use default, accept-edits, or plan.`);
+          throw new Error(`Unknown mode "${mode}". Use plan or build.`);
         }
         emitState();
         ok({ mode: permissions.mode() });

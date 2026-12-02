@@ -13,17 +13,17 @@ export const MODELS = [
   {
     id: "nvidia/nemotron-3-ultra-550b-a55b:free",
     context: "128k",
-    note: "free fallback",
+    note: "free tier",
   },
   {
     id: "google/gemma-4-31b-it:free",
     context: "32k",
-    note: "free fallback",
+    note: "free tier",
   },
   {
     id: "baidu/ernie-5.5-flash-preview:free",
     context: "32k",
-    note: "free fallback",
+    note: "free tier",
   },
 ];
 
@@ -71,7 +71,7 @@ export const COMMANDS: Command[] = [
   { name: "/sessions", description: "List saved sessions" },
   { name: "/resume", args: "<id>", description: "Switch to a saved session" },
   { name: "/plan", description: "Toggle read-only plan mode" },
-  { name: "/mode", args: "[name]", description: "default, accept-edits, or plan" },
+  { name: "/mode", args: "[name]", description: "plan or build" },
   { name: "/think", args: "[level]", description: "Reasoning effort: none…max" },
   { name: "/cost", description: "Token totals and estimated context" },
   { name: "/tools", description: "List tools and permission modes" },
@@ -91,8 +91,8 @@ export const HELP_KEYS: Array<[string, string]> = [
   ["Ctrl+O / Ctrl+S", "model picker / session picker"],
   ["Ctrl+R", "search prompt history"],
   ["Ctrl+G", "edit prompt in $EDITOR"],
-  ["Shift+Tab", "cycle default → accept-edits → plan"],
-  ["Ctrl+P", "toggle plan mode"],
+  ["Shift+Tab", "toggle Plan / Build mode"],
+  ["Ctrl+P", "toggle Plan / Build mode"],
   ["Ctrl+Y", "toggle reasoning display"],
   ["Ctrl+T", "cycle colour themes"],
   ["Ctrl+L", "clear the transcript"],
@@ -115,8 +115,8 @@ export const KEYBINDINGS = [
   { group: "Editing", keys: "@", action: "Attach a workspace file" },
   { group: "Editing", keys: "!", action: "Run a shell command directly" },
   { group: "Editing", keys: "/", action: "Open the slash-command popup" },
-  { group: "Modes", keys: "Shift+Tab", action: "Cycle default → accept-edits → plan" },
-  { group: "Modes", keys: "Ctrl+P", action: "Toggle plan mode" },
+  { group: "Modes", keys: "Shift+Tab", action: "Toggle Plan / Build mode" },
+  { group: "Modes", keys: "Ctrl+P", action: "Toggle Plan / Build mode" },
   { group: "Modes", keys: "Ctrl+Y", action: "Toggle reasoning display" },
   { group: "Modes", keys: "Ctrl+T", action: "Cycle colour themes" },
   { group: "View", keys: "Ctrl+L", action: "Clear the transcript" },
@@ -131,11 +131,9 @@ export const CLI_FLAGS = [
   { flag: "justcode --cli -c", description: "Continue the latest session in this directory" },
   { flag: "justcode --cli --resume ses_abc123", description: "Resume a specific session" },
   { flag: 'justcode --cli --plan "refactor?"', description: "Start read-only" },
-  { flag: 'justcode --cli --accept-edits "fix it"', description: "Auto-approve file writes" },
+  { flag: 'justcode --cli --build "fix it"', description: "Start in Build mode; writes and bash ask first" },
   { flag: 'justcode --cli -y "format the repo"', description: "Auto-approve tools (careful)" },
   { flag: "justcode -m <provider>/<model>", description: "Choose a model" },
-  { flag: "justcode --fallback-model <id>", description: "Add a fallback model (repeatable)" },
-  { flag: "justcode --no-auto-fallback", description: "Disable free-model discovery" },
   { flag: "justcode --reasoning-effort high", description: "Set reasoning effort" },
   { flag: "justcode --theme midnight", description: "Select a colour theme" },
 ];
@@ -149,7 +147,7 @@ export const SLASH_COMMANDS = [
   { command: "/sessions", description: "List saved sessions" },
   { command: "/resume <id>", description: "Switch to a saved session" },
   { command: "/plan", description: "Toggle read-only plan mode" },
-  { command: "/mode [name]", description: "Set default, accept-edits, or plan" },
+  { command: "/mode [name]", description: "Set plan or build" },
   { command: "/commands", description: "List custom Markdown commands" },
   { command: "/cost", description: "Token totals and estimated context" },
   { command: "/init", description: "Generate a JUSTCODE.md for this repository" },
@@ -163,17 +161,13 @@ export const SLASH_COMMANDS = [
 ];
 
 export const MODE_LABELS: Record<Mode, string> = {
-  default: "default",
-  "accept-edits": "ACCEPT EDITS",
   plan: "PLAN",
-  yolo: "YOLO",
+  build: "BUILD",
 };
 
 export const NEXT_MODE: Record<Mode, Mode> = {
-  default: "accept-edits",
-  "accept-edits": "plan",
-  plan: "default",
-  yolo: "default",
+  plan: "build",
+  build: "plan",
 };
 
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "max"];

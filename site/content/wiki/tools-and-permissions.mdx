@@ -1,6 +1,6 @@
 ---
 title: "Tools and permissions"
-description: "What the agent can do, when it asks, how plan and accept-edits change the policy, and where writes are confined."
+description: "What the agent can do, when it asks, how plan and build modes change the policy, and where writes are confined."
 category: "Using justcode"
 order: 5
 ---
@@ -27,13 +27,13 @@ When a tool needs approval you can allow it once, allow it for the session, or d
 
 | Mode | Effect |
 | --- | --- |
-| `default` | Follow the per-tool policy above |
-| `accept-edits` | Auto-approve `write`, `edit`, and `multiedit`; `bash` still asks |
-| `plan` | Blocks every non-read-only tool |
-| `yolo` | Skips prompts entirely |
+| `plan` | The default. Blocks every non-read-only tool |
+| `build` | Follows the per-tool policy above; writes, edits, and bash ask first |
 
-Switch modes with <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap>, `Ctrl+P` for plan, the `/mode`
-command, or the `--plan`, `--accept-edits`, and `-y` flags.
+`--yolo` (or `/yolo`) is a separate toggle that skips prompts entirely.
+
+Switch modes with <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap>, the `/mode` command, or the
+`--plan` and `--build` flags. `Ctrl+P` toggles Plan/Build directly.
 
 <Callout type="warn" title="YOLO">
 `--yolo` (or `/yolo`) skips prompts. Use it in containers, throwaway checkouts, or scripts where

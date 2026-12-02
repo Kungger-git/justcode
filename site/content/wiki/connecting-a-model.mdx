@@ -14,10 +14,10 @@ default.
 | --- | --- |
 | Base URL | `https://openrouter.ai/api/v1` |
 | Model | `deepseek/deepseek-v4.1-flash-1017` |
-| Fallbacks | Nemotron Ultra, Gemma 4, ERNIE Flash (free) |
 
 The default model is paid, at roughly **$0.02 per million input tokens** and **$0.20 per million
-output tokens**. If it is unavailable, justcode falls back to the free models instead of failing.
+output tokens**. Pick a different model with `--model`, `/model`, or the TUI picker if it is
+unavailable.
 
 ## Configuration order
 
@@ -67,24 +67,6 @@ JUSTCODE_BASE_URL=http://127.0.0.1:8000/v1 \
 
 No key is sent when the key is empty. The same pattern works for vLLM, SGLang, llama.cpp, Ollama,
 and LM Studio. See [Providers](/providers/) for copyable setups.
-
-## Different endpoints as fallbacks
-
-A config `fallbacks` entry can carry its own endpoint and key:
-
-```json
-{
-  "fallbacks": [
-    {
-      "model": "qwen2.5-coder:14b",
-      "baseUrl": "http://127.0.0.1:11434/v1",
-      "context": 32768
-    }
-  ]
-}
-```
-
-Omitted values inherit the primary endpoint and its context window.
 
 ## If authentication fails
 

@@ -12,7 +12,7 @@ const CHIPS = [
   { label: "fix the failing test", prompt: "fix the failing test" },
   { label: "add rate limiting", prompt: "add rate limiting" },
   { label: "explain this repo", prompt: "explain this repo" },
-  { label: "429 fallback", prompt: "show the 429 fallback" },
+  { label: "429 error", prompt: "show a 429 error" },
   { label: "/help", prompt: "/help" },
 ];
 
@@ -125,6 +125,7 @@ export function TuiDemo() {
 
         <StatusBar
           mode={demo.mode}
+          yolo={demo.yolo}
           status={demo.status}
           input={demo.usage.input}
           output={demo.usage.output}

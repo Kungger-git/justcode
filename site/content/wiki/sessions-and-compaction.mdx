@@ -1,0 +1,71 @@
+---
+title: "Sessions and compaction"
+description: "Where conversations live, how to resume them, and how old context is summarized."
+category: "Using justcode"
+order: 6
+---
+
+## Persistence
+
+Sessions, token totals, and input history live in SQLite under:
+
+```text
+~/.local/share/justcode/      # $XDG_DATA_HOME/justcode
+```
+
+The TUI and CLI share the same store.
+
+## Resuming
+
+```bash
+justcode --cli -c                  # continue the latest session in this directory
+justcode --cli --resume ses_abc123 # resume a specific session
+justcode --cli --list              # list saved sessions
+```
+
+In the TUI, open the session picker with <KeyCap>Ctrl</KeyCap>+<KeyCap>S</KeyCap> or use
+`/sessions` and `/resume <id>`.
+
+## Compaction
+
+Long conversations eventually fill the context window. `compactAt` controls when older messages
+are summarized, as a fraction of the context window:
+
+```json
+{
+  "contextWindow": 200000,
+  "compactAt": 0.8
+}
+```
+
+With the example above, compaction starts around 80% of 200k tokens. `/compact` runs it manually.
+
+Discovered models update the compaction threshold from their advertised context window, so a
+fallback with a smaller window compacts earlier.
+
+## Token totals and cost
+
+`/cost` shows input and output tokens plus an estimated context percentage. The status bar shows
+the same totals.
+
+`pricing` is optional and display-only:
+
+```json
+{
+  "pricing": { "input": 0.02, "output": 0.2 }
+}
+```
+
+Prices are per million tokens. Nothing is metered or enforced; if prices are unknown, omit
+`pricing` or set it to `null`.
+
+## Clearing
+
+- `/clear` clears the current conversation.
+- `/compact` summarizes older messages instead of deleting the session.
+- `Ctrl+L` clears the TUI transcript view.
+
+## History
+
+Prompt history is stored alongside sessions. In the TUI, <KeyCap>Ctrl</KeyCap>+<KeyCap>R</KeyCap>
+searches it; in the CLI, readline's history search is available at the prompt.

@@ -1,0 +1,62 @@
+---
+title: "CLI reference"
+description: "The line-oriented interface: interactive REPL, one-shot requests, print mode, sessions, and flags."
+category: "Using justcode"
+order: 3
+---
+
+`justcode --cli` runs the line-oriented interface. It accepts the same connection flags as the TUI.
+
+```bash
+justcode --cli                         # interactive REPL
+justcode --cli "fix the failing test"  # one request, then exit
+justcode --cli -p "summarize src"      # print mode: answer on stdout, progress on stderr
+justcode --cli -c                      # continue the latest session in this directory
+justcode --cli --resume ses_abc123     # resume a specific session
+justcode --cli --plan "refactor?"      # start read-only
+justcode --cli --accept-edits "fix it" # auto-approve file writes
+justcode --cli -y "format the repo"    # auto-approve tools (careful)
+```
+
+## Flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--verbose` | Show full tool output |
+| `--reasoning` | Show the reasoning stream |
+| `--reasoning-effort <level>` | `none`, `minimal`, `low`, `medium`, `high`, `max` |
+| `--accept-edits` | Auto-approve file writes |
+| `--plan` | Start in read-only plan mode |
+| `-y`, `--yolo` | Auto-approve all tools |
+| `--list` | List saved sessions |
+| `-h`, `--help` | Show help |
+| `-v`, `--version` | Show version |
+
+## Interactive input
+
+- End a line with `\` for multi-line input.
+- Prefix a line with `!` to run a shell command.
+- Use `@path` to attach a workspace file.
+- <KeyCap>Ctrl</KeyCap>+<KeyCap>C</KeyCap> cancels the running request; press it twice at the prompt
+  to exit.
+- <KeyCap>Ctrl</KeyCap>+<KeyCap>R</KeyCap> opens readline history search.
+- Custom commands discovered from the command directories work as `/name arguments`.
+
+## Print mode
+
+`-p` writes the answer to stdout and progress to stderr, which makes it usable in scripts and
+pipes:
+
+```bash
+justcode --cli -p "list the files that import session.ts" > imports.txt
+```
+
+<Callout type="warn" title="Non-interactive runs cannot prompt">
+If a tool needs approval in a script, add `--yolo` or set the relevant permission to `allow` in the
+config. Otherwise the tool is denied.
+</Callout>
+
+## Sessions
+
+The CLI shares sessions with the TUI. `-c` continues the latest session in the current directory;
+`--resume <id>` opens a specific one. See [Sessions and compaction](/wiki/sessions-and-compaction/).

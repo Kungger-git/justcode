@@ -1,0 +1,59 @@
+---
+title: "Introduction"
+description: "What justcode is, how the Rust TUI and Node agent fit together, and what it deliberately leaves out."
+category: "Getting started"
+order: 1
+---
+
+justcode is a terminal coding assistant with a full-screen Rust TUI and a small,
+dependency-free Node agent. It speaks the OpenAI chat-completions API, so it works with any
+compatible endpoint: a hosted gateway, a local vLLM/SGLang/llama.cpp server, or anything else
+that implements streaming tool calls.
+
+There is no account system, no login, and no credential database. justcode needs a base URL, a
+model id, and optionally an API key. Out of the box it uses OpenRouter's DeepSeek V4.1 Flash and
+reads `OPENROUTER_KEY` from `~/.env`.
+
+```bash
+justcode                     # full-screen TUI
+justcode --cli               # line-oriented CLI
+justcode --cli "fix the failing test"
+```
+
+## Two halves, one boundary
+
+| Piece | Language | Responsibility |
+| --- | --- | --- |
+| `tui/` | Rust + ratatui | Rendering, input, modals, themes, scrolling |
+| `src/` | TypeScript | Model streaming, the tool loop, permissions, sessions |
+
+The TUI spawns `src/rpc.ts` as a child process and exchanges one JSON object per line. Prompts,
+commands, permission answers, and shutdown go in; streaming text, reasoning, tool events, usage,
+state, and command responses come out. That boundary keeps the interface responsive and leaves
+room for a native Rust agent without changing the UI contract.
+
+## What it includes
+
+- A full-screen ratatui interface: header, scrollable Markdown transcript, tool cards with inline
+  diffs, auto-growing composer, status bar, and modal dialogs.
+- `@file` attachments, `!command` shell mode, reverse history search, `$EDITOR` integration, and
+  Markdown slash commands.
+- Streaming responses, reasoning display, tool calling, permission prompts, sessions, context
+  compaction, and plan/accept-edits modes.
+- Automatic model fallback when the active model is rate-limited or missing.
+- Tools: `read`, `write`, `edit`, `multiedit`, `bash`, `grep`, `glob`, `ls`, and `todo`.
+- SQLite session and input-history persistence under `~/.local/share/justcode/`.
+
+## What it deliberately leaves out
+
+No accounts. No metering or paywalls. No telemetry. No credential database. Nothing is sent
+anywhere except the configured model endpoint, and writes are confined to the working directory
+unless you explicitly opt out.
+
+## Where to go next
+
+- [Install justcode](/wiki/installation/)
+- [Run your first prompt](/wiki/quickstart/)
+- [Connect a model](/wiki/connecting-a-model/)
+- [Learn the TUI](/wiki/tui/)
+- [Read the architecture](/wiki/architecture/)

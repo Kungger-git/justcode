@@ -1,0 +1,71 @@
+---
+title: "Installation"
+description: "Requirements, the install script, the manual build, and where justcode puts its state."
+category: "Getting started"
+order: 2
+---
+
+## Requirements
+
+- **Node.js 22.18+** (Node 26 recommended). The agent runs the TypeScript sources directly.
+- **Rust 1.88+ and Cargo** for the TUI. The Node CLI works without Rust.
+- Optional: **ripgrep** (`rg`) for faster content search.
+
+<Callout type="note" title="Platforms">
+The documented workflow targets Unix-like shells. Windows support is not documented; treat WSL as
+untested.
+</Callout>
+
+## Install script
+
+```bash
+git clone https://github.com/Kungger-git/justcode.git
+cd justcode
+./install.sh
+```
+
+`install.sh` builds the release TUI and symlinks `justcode` (and, when built, `justcode-tui`) into
+`~/.local/bin` by default. Make sure that directory is on your `PATH`.
+
+## Manual build
+
+```bash
+git clone https://github.com/Kungger-git/justcode.git
+cd justcode
+
+cargo build --release --manifest-path tui/Cargo.toml
+npm link                 # or: ./install.sh
+```
+
+`npm link` exposes the `justcode` bin; the launcher then finds the release TUI binary.
+
+## Verify
+
+```bash
+justcode --version
+justcode --cli -p "say hello"
+```
+
+The first command prints the version. The second is a print-mode request; it needs a reachable
+model endpoint, so see [Connecting a model](/wiki/connecting-a-model/) first.
+
+## Where state lives
+
+| What | Location |
+| --- | --- |
+| Sessions, token totals, input history | `~/.local/share/justcode/` (`$XDG_DATA_HOME/justcode`) |
+| Global config | `~/.config/justcode/config.json` (`$XDG_CONFIG_HOME/justcode/config.json`) |
+| Global commands | `~/.config/justcode/commands/` |
+| Project config | `justcode.json` in the working directory |
+| Project commands | `./.justcode/commands/` |
+
+## Troubleshooting the install
+
+<Callout type="warn" title="The Rust TUI has not been built yet">
+Run `cargo build --release --manifest-path tui/Cargo.toml`, or use `justcode --cli` until the TUI
+is built.
+</Callout>
+
+If `justcode` is not found after `./install.sh`, check that `~/.local/bin` is on your `PATH`.
+
+Next: [Quickstart](/wiki/quickstart/).

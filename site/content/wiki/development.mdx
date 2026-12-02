@@ -1,0 +1,75 @@
+---
+title: "Development"
+description: "Run the tests, format and lint the workspace, regenerate screenshots, and develop against a mock server."
+category: "Internals"
+order: 2
+---
+
+## Tests
+
+```bash
+npm test                 # Node tests; mock SSE server, no real calls
+cargo test --workspace   # Rust tests
+```
+
+The Node tests use a scriptable mock SSE server, so they do not spend quota or need a key.
+
+## Format and lint
+
+```bash
+cargo fmt --check
+cargo clippy --workspace
+```
+
+## Run the TUI from source
+
+```bash
+cargo run --manifest-path tui/Cargo.toml --
+```
+
+With explicit connection settings:
+
+```bash
+cargo run --manifest-path tui/Cargo.toml -- \
+  --base-url http://127.0.0.1:8787/v1 --api-key test
+```
+
+## Develop without spending quota
+
+Start any OpenAI-compatible mock that streams SSE. `test/mock-server.ts` is a scriptable example.
+
+```bash
+# terminal 1
+node test/mock-server.ts
+
+# terminal 2
+cargo run --manifest-path tui/Cargo.toml -- \
+  --base-url http://127.0.0.1:8787/v1 --api-key test
+```
+
+## Regenerate the README screenshots
+
+The screenshots are generated from the real widgets, not captured by hand:
+
+```bash
+cargo run --manifest-path tui/Cargo.toml --example render_demo
+```
+
+That draws each frame into a `TestBackend`, converts the buffer to SVG, and rasterises it to
+`docs/screenshots/*.png` with `rsvg-convert` (install `librsvg2-bin` if the PNGs are skipped). Edit
+the demo data in `tui/examples/render_demo.rs` to change what the screenshots show.
+
+## Project instructions
+
+justcode reads `JUSTCODE.md`, `AGENTS.md`, or `.justcode/instructions.md` from the working directory
+and its parents. `/init` generates a `JUSTCODE.md` by scanning the repository.
+
+## Contributing
+
+1. Keep the Node agent dependency-free.
+2. Keep the TUI and CLI sharing `src/rpc.ts`.
+3. Add tests for behaviour changes; use the mock SSE server for provider work.
+4. Run `npm test`, `cargo test --workspace`, `cargo fmt --check`, and `cargo clippy --workspace`.
+
+Open issues and pull requests at
+[github.com/Kungger-git/justcode](https://github.com/Kungger-git/justcode).

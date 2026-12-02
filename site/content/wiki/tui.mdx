@@ -1,0 +1,98 @@
+---
+title: "TUI guide"
+description: "The full-screen interface: header, transcript, composer, status bar, modes, themes, and notifications."
+category: "Using justcode"
+order: 1
+---
+
+`justcode` opens the full-screen interface. It starts immediately and checks the endpoint in the
+background; the connection dot in the header turns green when `/models` responds.
+
+![justcode TUI showing a fix, an inline diff, and a passing test run](/screenshots/transcript.png)
+
+## Layout
+
+| Region | What it shows |
+| --- | --- |
+| Header | Version, working directory, model, endpoint, connection dot |
+| Transcript | Markdown responses, reasoning, tool cards, diffs, notices |
+| Composer | Prompt input with `@`, `/`, and `!` popups |
+| Status bar | Mode, git branch, shortcuts, tokens, context, cost, effort |
+
+The transcript scrolls with the mouse wheel or <KeyCap>PageUp</KeyCap>/<KeyCap>PageDown</KeyCap>.
+When a turn finishes while the terminal is unfocused, justcode sends a desktop notification
+(`notify-send`, with an OSC fallback).
+
+## The composer
+
+- <KeyCap>Enter</KeyCap> sends.
+- <KeyCap>Alt</KeyCap>+<KeyCap>Enter</KeyCap> or <KeyCap>Ctrl</KeyCap>+<KeyCap>J</KeyCap> inserts a
+  newline.
+- <KeyCap>Esc</KeyCap> closes a dialog, cancels a request, or clears the composer.
+- <KeyCap>Ctrl</KeyCap>+<KeyCap>R</KeyCap> searches prompt history.
+- <KeyCap>Ctrl</KeyCap>+<KeyCap>G</KeyCap> edits the prompt in `$VISUAL` / `$EDITOR`.
+
+Type `/` for the slash-command popup, `@` to attach a workspace file, or `!` to run a shell command
+directly.
+
+### `@file` mentions
+
+`@path` attaches the file's contents to the prompt, up to **64 KiB per file** and **192 KiB
+total**, workspace only. The popup ranks files with a fuzzy match.
+
+### `!command` shell mode
+
+A line beginning with `!` runs a shell command directly, outside the model. It still respects the
+bash timeout and process-group handling.
+
+## Modes
+
+Press <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap> to cycle default → accept-edits → plan.
+<KeyCap>Ctrl</KeyCap>+<KeyCap>P</KeyCap> toggles plan mode directly.
+
+| Mode | Behaviour |
+| --- | --- |
+| default | Writes, edits, and bash ask first |
+| accept-edits | Auto-approve `write`, `edit`, `multiedit`; bash still asks |
+| plan | Read-only; every non-read-only tool is blocked |
+| yolo | Auto-approve everything (`/yolo` or `--yolo`) |
+
+Permission dialogs preview the exact file diff or shell command and offer **allow once**, **allow
+for the session**, or **deny**.
+
+![Permission dialog with a diff preview](/screenshots/permission.png)
+
+## Status bar
+
+The status bar shows:
+
+- The current mode (`PLAN`, `ACCEPT EDITS`, `YOLO`) and reasoning effort.
+- The git branch, with `*` when tracked files have changes.
+- An estimated session cost when `pricing` is configured.
+- Token totals and context usage.
+
+## Themes
+
+Three themes ship with the TUI: `justcode` (default), `midnight`, and `mono`. Select one with
+`--theme` or cycle with <KeyCap>Ctrl</KeyCap>+<KeyCap>T</KeyCap>. The interactive demo on the home
+page uses the same palettes.
+
+## Dialogs
+
+| Shortcut | Dialog |
+| --- | --- |
+| <KeyCap>Ctrl</KeyCap>+<KeyCap>K</KeyCap> | Command palette |
+| <KeyCap>Ctrl</KeyCap>+<KeyCap>O</KeyCap> | Model picker |
+| <KeyCap>Ctrl</KeyCap>+<KeyCap>S</KeyCap> | Session picker |
+| <KeyCap>Ctrl</KeyCap>+<KeyCap>R</KeyCap> | Prompt history search |
+| <KeyCap>Ctrl</KeyCap>+<KeyCap>E</KeyCap> | Expand the most recent tool output |
+
+![Model picker](/screenshots/models.png)
+
+## Backend override
+
+The TUI launches the Node backend through `src/rpc.ts`. Override it with
+`--backend <path/to/src/rpc.ts>` or `JUSTCODE_BACKEND`. `JUSTCODE_TUI` selects the TUI binary for
+the `justcode` launcher.
+
+Next: [Keybindings](/wiki/keybindings/).

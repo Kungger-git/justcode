@@ -1,0 +1,109 @@
+---
+title: "Configuration"
+description: "Every config key, the resolution order, environment overrides, and project instruction files."
+category: "Reference"
+order: 1
+---
+
+## Full example
+
+```json
+{
+  "model": "deepseek/deepseek-v4.1-flash-1017",
+  "baseUrl": "https://openrouter.ai/api/v1",
+  "apiKey": "",
+  "maxTokens": 8192,
+  "temperature": 0.2,
+  "contextWindow": 200000,
+  "compactAt": 0.8,
+  "maxRetries": 4,
+  "yolo": false,
+  "allowOutsideWorkspace": false,
+  "showReasoning": false,
+  "reasoningEffort": "high",
+  "fallbackModels": [
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "google/gemma-4-31b-it:free",
+    "baidu/ernie-5.5-flash-preview:free"
+  ],
+  "autoFallback": true,
+  "pricing": { "input": 0.02, "output": 0.2 },
+  "fallbacks": [
+    {
+      "model": "qwen2.5-coder:14b",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "context": 32768
+    }
+  ],
+  "permissions": {
+    "read": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "ls": "allow",
+    "todo": "allow",
+    "write": "ask",
+    "edit": "ask",
+    "multiedit": "ask",
+    "bash": "ask"
+  }
+}
+```
+
+Leave `apiKey` empty (or omit it) for endpoints that do not need one. With OpenRouter the key is
+picked up from `OPENROUTER_KEY` in `~/.env`.
+
+## Resolution order
+
+Later wins:
+
+1. Built-in defaults.
+2. `~/.config/justcode/config.json` (or `$XDG_CONFIG_HOME/justcode/config.json`).
+3. `justcode.json` in the working directory.
+4. `~/.env`, then `./.env` (project wins; real environment variables win over both).
+5. Environment variables.
+6. Command-line flags.
+
+## Environment overrides
+
+| Variable | Effect |
+| --- | --- |
+| `JUSTCODE_MODEL` | Model id |
+| `JUSTCODE_BASE_URL` | Endpoint base URL |
+| `JUSTCODE_API_KEY` | API key |
+| `JUSTCODE_MAX_TOKENS` | Max output tokens |
+| `JUSTCODE_YOLO=1` | Auto-approve tools |
+| `JUSTCODE_SHOW_REASONING=1` | Show reasoning |
+| `JUSTCODE_REASONING_EFFORT` | `none`, `minimal`, `low`, `medium`, `high`, `max` |
+| `JUSTCODE_FALLBACK_MODELS` | Comma-separated fallback model ids |
+| `JUSTCODE_AUTO_FALLBACK=0\|1` | Toggle discovery |
+| `OPENROUTER_KEY`, `OPENROUTER_API_KEY` | OpenRouter key aliases |
+
+## Fallbacks
+
+`fallbacks` entries may specify their own `baseUrl`, `apiKey`, and `context` (tokens). Omitted
+values inherit the primary endpoint and its context window.
+
+`--fallback-model` adds models on the primary endpoint, while `--no-auto-fallback` disables
+free-model discovery. See [Model fallbacks](/wiki/model-fallbacks/).
+
+## Pricing
+
+`pricing` records token prices per million tokens purely so the status bar can show an estimated
+session cost. No accounting or enforcement is attached to it. Omit it, or set it to `null`, when
+the endpoint's prices are unknown.
+
+## Project instructions
+
+Project instructions are read automatically from these files in the working directory and its
+parents:
+
+- `JUSTCODE.md`
+- `AGENTS.md`
+- `.justcode/instructions.md`
+
+`/init` generates a `JUSTCODE.md` for the current repository.
+
+## State
+
+Sessions, token totals, and input history live in `~/.local/share/justcode/`
+(`$XDG_DATA_HOME/justcode`).

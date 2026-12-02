@@ -1,0 +1,64 @@
+---
+title: "Security and privacy"
+description: "Workspace confinement, shell timeouts, key handling, and the no-telemetry guarantee."
+category: "Reference"
+order: 4
+---
+
+justcode is designed to be a local tool with a small surface area: one endpoint, one workspace, no
+accounts.
+
+## Writes stay in the workspace
+
+Writes and edits are confined to the working directory unless `allowOutsideWorkspace` is enabled.
+Symlinks are resolved before the check, so a link cannot be used to escape silently.
+
+```json
+{
+  "allowOutsideWorkspace": false
+}
+```
+
+## Shell commands
+
+Shell commands run with a timeout (default **120s**) and are killed as a process group when they
+time out or you cancel. A child process cannot outlive the command.
+
+## No telemetry
+
+Nothing is sent anywhere except the configured model endpoint. There is no analytics, crash
+reporting, account system, or credential database.
+
+## API keys
+
+- Keys are read from `~/.env`, `./.env`, config, environment variables, or flags.
+- Keys are read into the config object only.
+- `~/.env` is **never** copied into `process.env`, so commands run by the agent cannot inherit the
+  key from the environment.
+- The TUI never stores API keys; config is read from the files and environment above.
+
+Key precedence: `--api-key` > `JUSTCODE_API_KEY` > config `apiKey` > `OPENROUTER_KEY` from `.env`.
+
+<Callout type="warn" title="Keep .env out of git">
+Add `.env` to `.gitignore` in any repository where you store a key. justcode reads it, but it does
+not manage your repository's ignore rules.
+</Callout>
+
+## What the agent can see
+
+- Files it reads, searches, or lists.
+- Files attached with `@path` (workspace only, 64 KiB per file, 192 KiB total).
+- The contents of shell command output it requests.
+- The conversation and project instruction files.
+
+It does not read your browser, clipboard, or unrelated directories.
+
+## Sessions at rest
+
+Session state and history are stored in SQLite under `~/.local/share/justcode/`. They are local
+files; protect them the same way you protect your shell history.
+
+## Reporting a problem
+
+Open an issue on [GitHub](https://github.com/Kungger-git/justcode/issues). Do not include API keys
+or private source code in a report.

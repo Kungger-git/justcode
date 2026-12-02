@@ -1,0 +1,40 @@
+---
+title: "Slash commands"
+description: "Built-in commands for models, sessions, modes, cost, tools, compaction, and connection checks."
+category: "Using justcode"
+order: 4
+---
+
+Type `/` in the TUI to open the popup, or use the same names in the CLI.
+
+| Command | Description |
+| --- | --- |
+| `/help` | Show commands and options |
+| `/clear` | Clear the current conversation |
+| `/compact` | Summarize older messages to free context |
+| `/model [id]` | Show or set the model |
+| `/models` | List models advertised by the endpoint |
+| `/sessions` | List saved sessions |
+| `/resume <id>` | Switch to a saved session |
+| `/plan` | Toggle read-only plan mode |
+| `/mode [name]` | Set `default`, `accept-edits`, `plan`, or `yolo` |
+| `/commands` | List custom Markdown commands |
+| `/cost` | Token totals and estimated context |
+| `/init` | Generate a `JUSTCODE.md` for this repository |
+| `/tools` | List tools and their permission modes |
+| `/connection` | Show and re-check the endpoint |
+| `/verbose` | Toggle full tool output |
+| `/reasoning` | Toggle the reasoning stream |
+| `/think [level]` | Show or set reasoning effort |
+| `/yolo` | Toggle auto-approval |
+| `/exit` | Quit |
+
+## Notes
+
+- `/model` without an id opens the model picker in the TUI.
+- `/models` reflects the current endpoint, so it changes after an automatic fallback.
+- `/init` writes a project instruction file that is read automatically on later turns.
+- `/think` accepts `none`, `minimal`, `low`, `medium`, `high`, and `max`; `off` aliases `none`, and
+  `auto`/`default` resets to the model default.
+
+Custom Markdown commands appear alongside these; see [Custom commands](/wiki/custom-commands/).

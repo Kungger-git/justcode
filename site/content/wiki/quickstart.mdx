@@ -1,0 +1,71 @@
+---
+title: "Quickstart"
+description: "From clone to a first agent turn, including the OpenRouter key and the permission modes."
+category: "Getting started"
+order: 3
+---
+
+## 1. Put a key in `~/.env`
+
+The default endpoint is OpenRouter. Add the key to `~/.env`:
+
+```bash
+OPENROUTER_KEY=sk-or-v1-...
+```
+
+`OPENROUTER_API_KEY` is accepted as an alias. The key is read from the file into the config
+object only; it is never written into `process.env`, so commands run by the agent cannot inherit
+it.
+
+<Callout type="tip" title="Local endpoints">
+Local servers usually need no key. Point `JUSTCODE_BASE_URL` at the server and leave the key empty;
+justcode sends no `Authorization` header at all.
+</Callout>
+
+## 2. Start the TUI
+
+```bash
+justcode
+```
+
+The interface opens immediately and checks the endpoint in the background. The connection dot in
+the header turns green when `/models` responds.
+
+## 3. Ask for something
+
+```text
+› fix the failing test in test/provider.test.ts
+```
+
+The agent streams a response, requests tools, and shows a permission dialog before any write,
+edit, or shell command. Use:
+
+- **Allow once** for a single action.
+- **Allow for session** to stop asking for that tool.
+- **Deny** to leave the file untouched.
+
+## 4. Try the modes
+
+Press <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap> to cycle:
+
+1. **default** — ask before writes and shell commands.
+2. **accept-edits** — auto-approve `write`, `edit`, and `multiedit`; `bash` still asks.
+3. **plan** — read-only; every non-read-only tool is blocked.
+
+Press <KeyCap>Ctrl</KeyCap>+<KeyCap>P</KeyCap> to jump straight to plan mode.
+
+## 5. Use the CLI when you do not need the TUI
+
+```bash
+justcode --cli                         # interactive REPL
+justcode --cli "fix the failing test"  # one request, then exit
+justcode --cli -p "summarize src"      # print mode
+justcode --cli -c                      # continue the latest session
+```
+
+## Next steps
+
+- [TUI guide](/wiki/tui/)
+- [Keybindings](/wiki/keybindings/)
+- [Tools and permissions](/wiki/tools-and-permissions/)
+- [Configuration reference](/wiki/configuration/)

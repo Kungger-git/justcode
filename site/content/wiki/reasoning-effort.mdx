@@ -1,0 +1,52 @@
+---
+title: "Reasoning effort"
+description: "Control how much a reasoning model thinks, and whether the reasoning stream is displayed."
+category: "Reference"
+order: 3
+---
+
+Reasoning models such as DeepSeek V4.1 trade latency and cost for more thinking. Choose the effort
+with a flag, an environment variable, a config key, or at runtime.
+
+## Levels
+
+`none`, `minimal`, `low`, `medium`, `high`, `max`.
+
+`off` is an alias for `none`. `auto` (or `default`) resets to the model default.
+
+## Set it
+
+```bash
+justcode --reasoning-effort high
+JUSTCODE_REASONING_EFFORT=low justcode
+```
+
+```json
+{
+  "reasoningEffort": "high"
+}
+```
+
+Inside a session:
+
+```text
+/think          # show the current level
+/think high     # change it
+/think auto     # reset to the model default
+```
+
+## Display vs effort
+
+These are separate controls:
+
+| Control | What it does |
+| --- | --- |
+| `/think <level>` | Sets reasoning effort |
+| `/reasoning` | Toggles whether reasoning text is displayed |
+| `Ctrl+Y` | Toggles reasoning display in the TUI |
+| `--reasoning` | Shows the reasoning stream in the CLI |
+
+<Callout type="note">
+Not every model supports every effort level. If the endpoint rejects a level, choose a lower one or
+reset with `/think auto`.
+</Callout>

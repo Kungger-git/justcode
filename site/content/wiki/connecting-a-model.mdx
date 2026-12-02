@@ -1,0 +1,94 @@
+---
+title: "Connecting a model"
+description: "The default OpenRouter setup, local OpenAI-compatible servers, key precedence, and configuration order."
+category: "Getting started"
+order: 4
+---
+
+justcode needs a base URL, a model id, and optionally an API key. Everything else has a working
+default.
+
+## Defaults
+
+| Setting | Value |
+| --- | --- |
+| Base URL | `https://openrouter.ai/api/v1` |
+| Model | `deepseek/deepseek-v4.1-flash-1017` |
+| Fallbacks | Nemotron Ultra, Gemma 4, ERNIE Flash (free) |
+
+The default model is paid, at roughly **$0.02 per million input tokens** and **$0.20 per million
+output tokens**. If it is unavailable, justcode falls back to the free models instead of failing.
+
+## Configuration order
+
+Later sources win:
+
+1. Built-in defaults.
+2. `~/.config/justcode/config.json` (or `$XDG_CONFIG_HOME/justcode/config.json`).
+3. `justcode.json` in the working directory.
+4. `~/.env`, then `./.env` (the project file wins; real environment variables win over both).
+5. Environment variables.
+6. Command-line flags.
+
+## The three knobs
+
+| Setting | Flag | Environment | Config key |
+| --- | --- | --- | --- |
+| Base URL | `--base-url` | `JUSTCODE_BASE_URL` | `baseUrl` |
+| Model | `-m`, `--model` | `JUSTCODE_MODEL` | `model` |
+| API key | `--api-key` | `JUSTCODE_API_KEY` | `apiKey` |
+| OpenRouter key | — | `OPENROUTER_KEY`, `OPENROUTER_API_KEY` | — |
+
+Key precedence: `--api-key` > `JUSTCODE_API_KEY` > config `apiKey` > `OPENROUTER_KEY` from `.env`.
+
+## OpenRouter
+
+```bash
+OPENROUTER_KEY=sk-or-v1-... justcode
+```
+
+Or explicitly:
+
+```bash
+justcode -m deepseek/deepseek-v4.1-flash-1017
+```
+
+<Callout type="warn" title="Privacy settings">
+OpenRouter may require enabling free endpoints that log prompts in your account privacy settings.
+A 404 with “No endpoints found matching your data policy” usually means that setting is off.
+</Callout>
+
+## A local server
+
+```bash
+JUSTCODE_BASE_URL=http://127.0.0.1:8000/v1 \
+  justcode --cli -m local-model -y "hello"
+```
+
+No key is sent when the key is empty. The same pattern works for vLLM, SGLang, llama.cpp, Ollama,
+and LM Studio. See [Providers](/providers/) for copyable setups.
+
+## Different endpoints as fallbacks
+
+A config `fallbacks` entry can carry its own endpoint and key:
+
+```json
+{
+  "fallbacks": [
+    {
+      "model": "qwen2.5-coder:14b",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "context": 32768
+    }
+  ]
+}
+```
+
+Omitted values inherit the primary endpoint and its context window.
+
+## If authentication fails
+
+A 401 or 403 means the endpoint needs a key. Set `apiKey`, `--api-key`, or the OpenRouter
+variables, or point justcode at an endpoint that does not require authentication.
+
+Next: [TUI guide](/wiki/tui/).

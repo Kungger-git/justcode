@@ -1,0 +1,63 @@
+---
+title: "Keybindings"
+description: "Every TUI shortcut in one table, plus composer and mode controls."
+category: "Using justcode"
+order: 2
+---
+
+## General
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Send the message |
+| `Alt+Enter`, `Ctrl+J` | Insert a newline |
+| `Esc` | Close a dialog, cancel a request, or clear the composer |
+| `Ctrl+C` | Cancel, clear, or quit |
+| `Ctrl+Q` | Quit |
+
+## Navigation
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+K` | Command palette |
+| `Ctrl+O` | Model picker |
+| `Ctrl+S` | Session picker |
+| `Ctrl+R` | Search prompt history |
+| `PageUp` / `PageDown` | Scroll the transcript |
+| Mouse wheel | Scroll the transcript |
+
+## Composer and editing
+
+| Key | Action |
+| --- | --- |
+| `@` | Attach a workspace file |
+| `!` | Run a shell command directly |
+| `/` | Open the slash-command popup |
+| `Ctrl+G` | Edit the prompt in `$VISUAL` / `$EDITOR` |
+| `Ctrl+L` | Clear the transcript |
+| `Ctrl+E` | Expand the most recent tool output |
+
+## Modes and display
+
+| Key | Action |
+| --- | --- |
+| `Shift+Tab` | Cycle default → accept-edits → plan |
+| `Ctrl+P` | Toggle plan mode |
+| `Ctrl+Y` | Toggle reasoning display |
+| `Ctrl+T` | Cycle colour themes |
+
+## CLI controls
+
+In `justcode --cli`:
+
+- <KeyCap>Ctrl</KeyCap>+<KeyCap>C</KeyCap> cancels the running request; press it twice at the
+  prompt to exit.
+- <KeyCap>Ctrl</KeyCap>+<KeyCap>R</KeyCap> opens readline history search.
+- End a line with `\` for multi-line input.
+- Prefix a line with `!` to run a shell command.
+- Use `@path` to attach a file.
+
+<Callout type="tip" title="Practice in the browser">
+The [interactive demo](/#demo) implements the same shortcuts, including `Ctrl+K`, `Ctrl+O`,
+`Ctrl+T`, and `Shift+Tab`.
+</Callout>

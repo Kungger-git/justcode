@@ -1,0 +1,84 @@
+---
+title: "Troubleshooting"
+description: "Connection errors, missing TUI, OpenRouter privacy settings, free-model limits, and denied tools in scripts."
+category: "Reference"
+order: 5
+---
+
+## The connection dot stays red, or I get a 401
+
+The endpoint needs a key. Set `OPENROUTER_KEY` in `~/.env`, `JUSTCODE_API_KEY`, or `--api-key`, or
+point justcode at an endpoint that does not require authentication.
+
+## “The Rust TUI has not been built yet”
+
+Build it, or use the CLI until you do:
+
+```bash
+cargo build --release --manifest-path tui/Cargo.toml
+# or
+justcode --cli
+```
+
+## 404 / “No endpoints found matching your data policy”
+
+OpenRouter may require enabling free endpoints that log prompts in your
+[privacy settings](https://openrouter.ai/settings/privacy). A 404 with that message usually means
+the setting is off.
+
+## 429 / free-model limit
+
+OpenRouter's `:free` models share an account-wide daily limit, and agent runs use several requests.
+Falling back to another free model does not bypass it.
+
+Options:
+
+- Wait for the reset.
+- Use a paid model.
+- Add credits to OpenRouter to raise the cap.
+- Point justcode at a local server.
+
+## Tools are always denied in scripts
+
+Non-interactive runs cannot prompt. Add `--yolo` or set the relevant permission to `allow` in
+`justcode.json`:
+
+```json
+{
+  "permissions": {
+    "edit": "allow",
+    "bash": "allow"
+  }
+}
+```
+
+<Callout type="warn">
+Setting `bash` to `allow` in an unattended run lets the agent execute commands without review.
+Prefer a container or a throwaway checkout.
+</Callout>
+
+## The model switched unexpectedly
+
+An automatic fallback probably ran because the previous model returned a 4xx/5xx or a network
+failure. The TUI shows a notice and the header updates. Use `--no-auto-fallback` or
+`"autoFallback": false` to disable discovery, and see
+[Model fallbacks](/wiki/model-fallbacks/).
+
+## Node version errors
+
+The agent runs the TypeScript sources directly and needs **Node.js 22.18+** (Node 26
+recommended). Check with:
+
+```bash
+node --version
+```
+
+## Search is slow
+
+Content search uses `grep`. Installing **ripgrep** (`rg`) makes it faster.
+
+## A local endpoint rejects requests
+
+Confirm the server implements OpenAI chat-completions with streaming tool calls, and that the model
+id matches what the server advertises. A local endpoint usually needs no key; justcode sends no
+`Authorization` header when the key is empty.

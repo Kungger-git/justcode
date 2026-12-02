@@ -1,0 +1,98 @@
+---
+title: "Architecture"
+description: "How the Rust TUI, the JSONL boundary, the Node agent, and the tool loop fit together."
+category: "Internals"
+order: 1
+---
+
+## Repository layout
+
+```text
+tui/                Rust full-screen UI (ratatui)
+  src/main.rs       argument parsing, terminal setup, event loop
+  src/backend.rs    spawns and speaks JSONL with the Node agent
+  src/protocol.rs   event/message types
+  src/app.rs        state, key handling, actions
+  src/ui.rs         layout, transcript, composer, modals
+  src/theme.rs      colour themes and Markdown styles
+src/rpc.ts          headless JSONL backend used by the TUI
+src/cli.ts          line-oriented CLI
+src/config.ts       defaults, config files, environment, key resolution
+src/dotenv.ts       reads ~/.env and ./.env without touching process.env
+src/agent.ts        the tool loop: stream → tool calls → results → repeat
+src/provider.ts     OpenAI-compatible SSE client, retries, 429 handling
+src/session.ts      conversation state, SQLite persistence, auto-compaction
+src/permissions.ts  allow / ask / deny policy, accept-edits, and plan mode
+src/commands.ts     custom Markdown slash commands
+src/mentions.ts     @file attachment expansion and the fuzzy file list
+src/git.ts          branch and dirty-state lookup for the status bar
+src/tools/          read, write, edit, multiedit, bash, grep, glob, ls, todo
+```
+
+## The JSONL boundary
+
+The TUI starts `src/rpc.ts` as a child process and exchanges **one JSON object per line**.
+
+| Direction | Messages |
+| --- | --- |
+| TUI → agent | Prompts, commands, permission answers, shutdown |
+| Agent → TUI | Streaming text, reasoning, tool events, usage, state, command responses |
+
+That boundary keeps the TUI responsive: rendering never waits on the network. It also means the
+agent could be replaced by a native Rust implementation without changing the UI contract.
+
+## A turn
+
+1. The composer sends a prompt over JSONL.
+2. The agent appends the message to the session and calls the provider.
+3. The provider streams SSE deltas: text, reasoning, and tool-call fragments.
+4. The agent assembles tool calls and checks the permission policy.
+5. If a tool needs approval, the TUI shows a dialog and sends the answer back.
+6. The tool runs, the result is appended, and the loop repeats.
+7. When the model stops requesting tools, the turn ends and usage is reported.
+
+The interactive [architecture page](/architecture/) animates this flow.
+
+## Tool loop
+
+The loop lives in `src/agent.ts`:
+
+```text
+stream → parse tool calls → permission check → execute → append result → repeat
+```
+
+The agent imposes no message cap of its own. It sends every request you make; upstream quotas are
+the endpoint's business.
+
+## Permissions
+
+`src/permissions.ts` implements:
+
+- Per-tool `allow` / `ask` / `deny`.
+- Session-wide approvals.
+- `accept-edits` mode (auto-approve file writes, still ask for bash).
+- `plan` mode (block every non-read-only tool).
+
+Writes are confined to the workspace unless `allowOutsideWorkspace` is enabled.
+
+## Sessions and compaction
+
+`src/session.ts` owns conversation state, SQLite persistence, token totals, and auto-compaction.
+Compaction triggers at `compactAt` of the context window; discovered models update the window from
+their advertised context.
+
+## Fallbacks
+
+`src/provider.ts` handles retries, 429 responses, and model fallback. A switch only happens before
+output starts, so a partial answer is never duplicated. See
+[Model fallbacks](/wiki/model-fallbacks/).
+
+## Why Rust and Node
+
+- **Rust/ratatui** gives a fast, allocation-light full-screen UI with precise layout and key
+  handling.
+- **Node** keeps the agent small and dependency-free, and runs TypeScript sources directly.
+
+The boundary is deliberately narrow so each half can evolve independently.
+
+Next: [Development](/wiki/development/).

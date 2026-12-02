@@ -1,0 +1,84 @@
+---
+title: "Tools and permissions"
+description: "What the agent can do, when it asks, how plan and accept-edits change the policy, and where writes are confined."
+category: "Using justcode"
+order: 5
+---
+
+## The tools
+
+| Tool | Purpose | Default permission |
+| --- | --- | --- |
+| `read` | Read files with line numbers | allow |
+| `write` | Create or overwrite a file | ask |
+| `edit` | Exact-string replacement with a diff | ask |
+| `multiedit` | Several replacements in one file | ask |
+| `bash` | Run a shell command (timeout, process-group kill) | ask |
+| `grep` | Search file contents | allow |
+| `glob` | Find files by pattern | allow |
+| `ls` | List a directory | allow |
+| `todo` | Keep a short task list | allow |
+
+When a tool needs approval you can allow it once, allow it for the session, or deny it.
+
+![Permission dialog with a diff preview](/screenshots/permission.png)
+
+## Modes
+
+| Mode | Effect |
+| --- | --- |
+| `default` | Follow the per-tool policy above |
+| `accept-edits` | Auto-approve `write`, `edit`, and `multiedit`; `bash` still asks |
+| `plan` | Blocks every non-read-only tool |
+| `yolo` | Skips prompts entirely |
+
+Switch modes with <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap>, `Ctrl+P` for plan, the `/mode`
+command, or the `--plan`, `--accept-edits`, and `-y` flags.
+
+<Callout type="warn" title="YOLO">
+`--yolo` (or `/yolo`) skips prompts. Use it in containers, throwaway checkouts, or scripts where
+you have already decided the agent may act.
+</Callout>
+
+## Workspace confinement
+
+Writes and edits are confined to the working directory unless `allowOutsideWorkspace` is enabled.
+Symlinks are resolved before the check, so a link cannot be used to escape the workspace silently.
+
+```json
+{
+  "allowOutsideWorkspace": false
+}
+```
+
+## Shell commands
+
+Shell commands run with a timeout (default **120s**) and are killed as a process group when they
+time out or you cancel. This prevents a child process from surviving after the command is stopped.
+
+## Per-tool configuration
+
+Override the defaults in `justcode.json`:
+
+```json
+{
+  "permissions": {
+    "read": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "ls": "allow",
+    "todo": "allow",
+    "write": "ask",
+    "edit": "ask",
+    "multiedit": "ask",
+    "bash": "ask"
+  }
+}
+```
+
+## Scripts and CI
+
+Non-interactive runs cannot prompt. If a tool needs approval in a script, add `--yolo` or set the
+relevant permission to `allow`; otherwise the tool is denied.
+
+Next: [Sessions and compaction](/wiki/sessions-and-compaction/).

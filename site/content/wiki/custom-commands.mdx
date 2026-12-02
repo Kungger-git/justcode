@@ -1,0 +1,65 @@
+---
+title: "Custom commands and mentions"
+description: "Turn Markdown files into slash commands, use placeholders and per-command models, and attach files with @mentions."
+category: "Using justcode"
+order: 7
+---
+
+## Markdown commands
+
+Markdown files under these directories become slash commands:
+
+- `~/.config/justcode/commands/` — global
+- `./.justcode/commands/` — project
+
+Nested folders become names such as `/team/review`.
+
+```markdown
+---
+description: Review a change for bugs and missing tests
+model: deepseek/deepseek-v4.1-flash-1017
+---
+
+Review $ARGUMENTS. Report bugs first, then missing tests.
+```
+
+### Placeholders
+
+`$ARGUMENTS`, `$1`…`$9`, and `$@` are replaced. If the template contains no placeholder, the
+arguments are appended to the end.
+
+### Per-command model
+
+`model` is optional. When present, that command runs with the named model and then returns to the
+previous one.
+
+### Shadowing
+
+Project commands shadow global commands with the same name. Use `/commands` to list everything that
+was discovered.
+
+## `@file` mentions
+
+`@path` attaches the file's contents to the prompt:
+
+- Up to **64 KiB per file**.
+- Up to **192 KiB total**.
+- Workspace only.
+- The `@` popup ranks files with a fuzzy match.
+
+Example:
+
+```text
+› compare @src/provider.ts with @test/provider.test.ts and explain the retry policy
+```
+
+## `!` shell mode
+
+A line beginning with `!` runs a shell command directly, outside the model:
+
+```text
+› !git status
+```
+
+This is useful for quick checks without spending a request. It still respects the bash timeout and
+workspace rules.

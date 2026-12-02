@@ -63,8 +63,8 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     backend: Option<PathBuf>,
 
-    /// Colour theme: justcode, midnight, mono
-    #[arg(long, default_value = "justcode")]
+    /// Colour theme: mono, justcode, midnight
+    #[arg(long, default_value = "mono")]
     theme: String,
 
     /// Auto-approve every tool call
@@ -102,7 +102,7 @@ async fn main() -> Result<()> {
 
     let theme = Theme::from_name(&args.theme).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown theme {:?}; try justcode, midnight, or mono",
+            "unknown theme {:?}; try mono, justcode, or midnight",
             args.theme
         )
     })?;

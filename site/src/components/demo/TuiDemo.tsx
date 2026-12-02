@@ -23,9 +23,9 @@ export function TuiDemo() {
     <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-2xl shadow-black/50">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
         <span className="flex gap-1.5" aria-hidden>
-          <span className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]/80" />
-          <span className="h-2.5 w-2.5 rounded-full bg-[#febc2e]/80" />
-          <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]/80" />
+          <span className="h-2.5 w-2.5 rounded-full bg-[#4a4a4a]/90" />
+          <span className="h-2.5 w-2.5 rounded-full bg-[#6e6e6e]/90" />
+          <span className="h-2.5 w-2.5 rounded-full bg-[#9a9a9a]/90" />
         </span>
         <span className="ml-1 truncate font-mono text-[11px] text-dim">
           justcode — interactive demo

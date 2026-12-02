@@ -72,7 +72,7 @@ const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms))
 
 export function useDemo() {
   const [entries, setEntries] = useState<Entry[]>(INITIAL_ENTRIES);
-  const [theme, setTheme] = useState<ThemeName>("justcode");
+  const [theme, setTheme] = useState<ThemeName>("mono");
   const [mode, setMode] = useState<Mode>("default");
   const [showReasoning, setShowReasoning] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -569,6 +569,8 @@ export function useDemo() {
     setEntries(INITIAL_ENTRIES);
     setModel(DEFAULT_MODEL);
     setMode("default");
+    setTheme("mono");
+    window.localStorage.setItem("justcode.demo.theme", "mono");
     setUsage({ input: 18432, output: 1318, cost: 0.0042 });
     setComposer("");
     setExpanded({});

@@ -224,7 +224,7 @@ total, workspace only). The `@` popup ranks files with a fuzzy match.
 
 ![Help dialog listing keys and the active connection](docs/screenshots/help.png)
 
-Themes: `justcode` (default), `midnight`, and `mono`. Select one with `--theme` or
+Themes: `mono` (default), `justcode`, and `midnight`. Select one with `--theme` or
 `Ctrl+T`.
 
 Backend selection can be overridden with `--backend <path/to/src/rpc.ts>` or

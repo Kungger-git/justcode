@@ -12,7 +12,7 @@ export function CodeBlock({
   className?: string;
 }) {
   return (
-    <div className={`relative overflow-hidden rounded-lg border border-line bg-[#0d131c] ${className}`}>
+    <div className={`relative overflow-hidden rounded-lg border border-line bg-panel2 ${className}`}>
       {title && (
         <div className="flex items-center justify-between gap-3 border-b border-line bg-panel/70 px-3 py-1.5">
           <span className="font-mono text-[10px] uppercase tracking-wider text-dim">{title}</span>

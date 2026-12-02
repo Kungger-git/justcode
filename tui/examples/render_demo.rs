@@ -143,7 +143,7 @@ fn session(id: &str, title: &str, updated_at: u64, model: &str) -> SessionSummar
 }
 
 fn demo_app() -> App {
-    let mut app = App::new(Theme::JUSTCODE);
+    let mut app = App::new(Theme::MONO);
 
     app.on_event(Event::Ready {
         version: "0.1.0".to_string(),

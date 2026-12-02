@@ -1817,7 +1817,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn app() -> App {
-        App::new(Theme::JUSTCODE)
+        App::new(Theme::MONO)
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -1943,7 +1943,7 @@ mod tests {
         let mut app = app();
         app.composer.insert_str("/theme");
         app.handle_key(key(KeyCode::Enter));
-        assert_eq!(app.theme.name, "midnight");
+        assert_eq!(app.theme.name, "justcode");
         assert!(app.composer_is_empty());
     }
 

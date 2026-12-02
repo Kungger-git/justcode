@@ -9,9 +9,9 @@ export function DiffView({ lines }: { lines: string[] }) {
           } else if (line.startsWith("@@")) {
             cls = "text-[var(--d-accent2)]";
           } else if (line.startsWith("+")) {
-            cls = "bg-[rgba(132,214,114,0.1)] text-[var(--d-ok)]";
+            cls = "bg-[rgba(220,220,220,0.09)] text-[var(--d-ok)]";
           } else if (line.startsWith("-")) {
-            cls = "bg-[rgba(240,113,120,0.1)] text-[var(--d-err)]";
+            cls = "bg-[rgba(110,110,110,0.14)] text-[var(--d-err)]";
           } else if (line.startsWith(" ")) {
             cls = "text-[var(--d-dim)]";
           }

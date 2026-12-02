@@ -3,7 +3,7 @@ export const site = {
   tagline: "Just code.",
   description:
     "A full-screen terminal coding assistant with inline diffs, plan mode, and automatic model fallback. Bring any OpenAI-compatible endpoint. No accounts, no telemetry.",
-  url: process.env.NEXT_PUBLIC_SITE_URL ?? "https://justcode-virid.vercel.app",
+  url: process.env.NEXT_PUBLIC_SITE_URL ?? "https://justcode-ai.vercel.app",
   repo: "https://github.com/Kungger-git/justcode",
   repoBranch: "master",
   license: "MIT",

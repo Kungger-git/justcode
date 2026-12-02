@@ -115,7 +115,7 @@ export function ArchitectureDiagram() {
         onClick={() => setSelected(id)}
         className={`w-full rounded-lg border p-3 text-left transition ${
           active
-            ? "border-accent/70 bg-accent/10 shadow-[0_0_18px_rgba(92,200,255,0.12)]"
+            ? "border-accent/70 bg-accent/10 shadow-[0_0_18px_rgba(245,245,245,0.12)]"
             : "border-line bg-panel/50 hover:border-accent/40"
         }`}
       >

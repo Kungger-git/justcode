@@ -1,53 +1,56 @@
 export const prettyCodeTheme = {
-  name: "justcode",
+  name: "justcode-mono",
   type: "dark",
   colors: {
-    "editor.background": "#0d131c",
-    "editor.foreground": "#d8dee9",
+    "editor.background": "#141414",
+    "editor.foreground": "#dcdcdc",
   },
   tokenColors: [
     {
       scope: ["comment", "punctuation.definition.comment"],
-      settings: { foreground: "#5c6778", fontStyle: "italic" },
+      settings: { foreground: "#6e6e6e", fontStyle: "italic" },
     },
     {
       scope: ["keyword", "storage.type", "storage.modifier", "keyword.control"],
-      settings: { foreground: "#be95dc" },
+      settings: { foreground: "#f5f5f5" },
     },
     {
       scope: ["string", "string.quoted", "constant.other.symbol"],
-      settings: { foreground: "#84d672" },
+      settings: { foreground: "#bebebe" },
     },
     {
       scope: ["constant.numeric", "constant.language", "constant.character"],
-      settings: { foreground: "#e6c07b" },
+      settings: { foreground: "#dcdcdc" },
     },
     {
       scope: ["entity.name.function", "support.function", "meta.function-call"],
-      settings: { foreground: "#5cc8ff" },
+      settings: { foreground: "#f0f0f0" },
     },
     {
       scope: ["entity.name.type", "support.type", "entity.name.class", "support.class"],
-      settings: { foreground: "#e6c07b" },
+      settings: { foreground: "#c8c8c8" },
     },
     {
       scope: ["variable", "variable.other", "entity.name.variable"],
-      settings: { foreground: "#d8dee9" },
+      settings: { foreground: "#dcdcdc" },
     },
     {
       scope: ["punctuation", "meta.brace", "meta.paren"],
-      settings: { foreground: "#8a97a8" },
+      settings: { foreground: "#8c8c8c" },
     },
     {
       scope: ["entity.name.tag", "support.type.property-name"],
-      settings: { foreground: "#5cc8ff" },
+      settings: { foreground: "#e0e0e0" },
     },
     {
       scope: ["markup.heading", "markup.heading.markdown"],
-      settings: { foreground: "#5cc8ff", fontStyle: "bold" },
+      settings: { foreground: "#f5f5f5", fontStyle: "bold" },
     },
     { scope: ["markup.bold"], settings: { fontStyle: "bold" } },
     { scope: ["markup.italic"], settings: { fontStyle: "italic" } },
-    { scope: ["invalid"], settings: { foreground: "#f07178" } },
+    {
+      scope: ["invalid"],
+      settings: { foreground: "#ffffff", fontStyle: "underline" },
+    },
   ],
 };

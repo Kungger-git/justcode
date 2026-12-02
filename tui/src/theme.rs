@@ -89,9 +89,9 @@ impl Theme {
 
     pub fn from_name(name: &str) -> Option<Theme> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "justcode" | "default" | "dark" => Some(Self::JUSTCODE),
+            "justcode" | "dark" => Some(Self::JUSTCODE),
             "midnight" | "violet" => Some(Self::MIDNIGHT),
-            "mono" | "monochrome" | "grayscale" => Some(Self::MONO),
+            "mono" | "monochrome" | "grayscale" | "default" => Some(Self::MONO),
             _ => None,
         }
     }
@@ -178,5 +178,21 @@ impl StyleSheet for MarkdownStyles {
 
     fn math_display(&self) -> Style {
         Style::default().fg(self.theme.accent2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_alias_selects_mono() {
+        assert_eq!(Theme::from_name("default"), Some(Theme::MONO));
+        assert_eq!(Theme::from_name("monochrome"), Some(Theme::MONO));
+    }
+
+    #[test]
+    fn cycling_from_mono_reaches_justcode() {
+        assert_eq!(Theme::MONO.next(), Theme::JUSTCODE);
     }
 }

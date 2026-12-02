@@ -15,6 +15,8 @@ justcode --cli               # the original line-oriented CLI
 justcode --cli "fix the failing test"
 ```
 
+![justcode TUI showing a fix, an inline diff, and a passing test run](docs/screenshots/transcript.png)
+
 ## Features
 
 - Full-screen ratatui interface: header, scrollable transcript with Markdown, tool cards
@@ -23,8 +25,8 @@ justcode --cli "fix the failing test"
   context compaction, and plan mode.
 - Automatic model fallback: when the active model is rate-limited or missing, justcode
   moves to another configured or free model without duplicating output.
-- OpenRouter defaults: `particle-ai/particle-1:free` plus free fallbacks, with the API key
-  read from `OPENROUTER_KEY` in `~/.env`.
+- OpenRouter defaults: `deepseek/deepseek-v4.1-flash-1017` plus free fallbacks, with the API
+  key read from `OPENROUTER_KEY` in `~/.env`.
 - Tools: `read`, `write`, `edit`, `multiedit`, `bash`, `grep`, `glob`, `ls`, `todo`.
 - Sessions and input history persist between runs in SQLite.
 - No app-imposed message caps, metering, or paywalls.
@@ -50,11 +52,15 @@ npm link                 # or: ./install.sh
 
 ## Connecting to a model
 
-justcode defaults to OpenRouter's free models:
+justcode defaults to OpenRouter, using DeepSeek V4.1 Flash:
 
 - Base URL: `https://openrouter.ai/api/v1`
-- Model: `particle-ai/particle-1:free`
+- Model: `deepseek/deepseek-v4.1-flash-1017`
 - Fallbacks: other current free coding models (Nemotron Ultra, Gemma 4, ERNIE Flash)
+
+This model is paid (roughly $0.02 per million input tokens and $0.20 per million output
+tokens). If it is unavailable, justcode falls back to the free models above instead of
+failing.
 
 Put the key in `~/.env`:
 
@@ -69,7 +75,7 @@ by the agent cannot inherit it from the environment.
 Configuration is resolved in this order (later wins):
 
 1. Built-in defaults: `https://openrouter.ai/api/v1` and
-   `particle-ai/particle-1:free`.
+   `deepseek/deepseek-v4.1-flash-1017`.
 2. `~/.config/justcode/config.json` (or `$XDG_CONFIG_HOME/justcode/config.json`).
 3. `justcode.json` in the working directory.
 4. `~/.env`, then `./.env` (the project file wins; real environment variables win over both).
@@ -102,7 +108,7 @@ justcode --cli "fix the failing test"
 Explicit model or paid model:
 
 ```bash
-justcode -m particle-ai/particle-1:free
+justcode -m deepseek/deepseek-v4.1-flash-1017
 justcode -m <provider>/<model-id>
 ```
 
@@ -137,6 +143,21 @@ endpoint (typically local) may try any chat model. Set `--no-auto-fallback` or
 `"autoFallback": false` to disable discovery. After a switch, the TUI shows a notice and
 the header updates to the new model; `/models` then lists that endpoint's models.
 
+### Reasoning effort
+
+Reasoning models such as DeepSeek V4.1 trade latency and cost for more thinking. Choose
+the effort with a flag, an environment variable, or at runtime:
+
+```bash
+justcode --reasoning-effort high
+JUSTCODE_REASONING_EFFORT=low justcode
+```
+
+Inside a session, `/think` shows the current level and `/think <level>` changes it:
+`none`, `minimal`, `low`, `medium`, `high`, or `max`. `off` is an alias for `none`, and
+`auto` (or `default`) resets to the model default. `/reasoning` is separate: it only
+controls whether the reasoning text is displayed.
+
 ## TUI
 
 `justcode` opens the full-screen interface. It starts immediately and checks the endpoint
@@ -161,6 +182,15 @@ in the background; the connection dot in the header turns green when `/models` r
 Type `/` to open the slash-command popup. Permission dialogs preview the exact file diff
 or shell command and offer allow once, allow for the session, or deny.
 
+| | |
+| --- | --- |
+| ![Model picker](docs/screenshots/models.png) | ![Permission dialog with a diff preview](docs/screenshots/permission.png) |
+| Model picker (`Ctrl+O`) | Permission dialog with a diff preview |
+| ![Session picker](docs/screenshots/sessions.png) | ![Slash-command popup](docs/screenshots/commands.png) |
+| Session picker (`Ctrl+S`) | Slash-command popup |
+
+![Help dialog listing keys and the active connection](docs/screenshots/help.png)
+
 Themes: `justcode` (default), `midnight`, and `mono`. Select one with `--theme` or
 `Ctrl+T`.
 
@@ -182,7 +212,8 @@ justcode --cli --plan "refactor?"      # start read-only
 justcode --cli -y "format the repo"    # auto-approve tools (careful)
 ```
 
-Other flags: `--verbose`, `--reasoning`, `--list`, `-h/--help`, `-v/--version`.
+Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--list`,
+`-h/--help`, `-v/--version`.
 
 ### Slash commands
 
@@ -202,6 +233,7 @@ Other flags: `--verbose`, `--reasoning`, `--list`, `-h/--help`, `-v/--version`.
 | `/connection` | show and re-check the endpoint |
 | `/verbose` | toggle full tool output |
 | `/reasoning` | toggle the reasoning stream |
+| `/think [level]` | show or set reasoning effort (none, minimal, low, medium, high, max) |
 | `/yolo` | toggle auto-approval |
 | `/exit` | quit |
 
@@ -229,7 +261,7 @@ When a tool needs approval you can allow it once, allow it for the session, or d
 
 ```json
 {
-  "model": "particle-ai/particle-1:free",
+  "model": "deepseek/deepseek-v4.1-flash-1017",
   "baseUrl": "https://openrouter.ai/api/v1",
   "apiKey": "",
   "maxTokens": 8192,
@@ -271,7 +303,8 @@ When a tool needs approval you can allow it once, allow it for the session, or d
 Leave `apiKey` empty (or omit it) for endpoints that do not need one; with OpenRouter the
 key is picked up from `OPENROUTER_KEY` in `~/.env`. Environment overrides:
 `JUSTCODE_MODEL`, `JUSTCODE_BASE_URL`, `JUSTCODE_API_KEY`, `JUSTCODE_MAX_TOKENS`,
-`JUSTCODE_YOLO=1`, `JUSTCODE_SHOW_REASONING=1`, `JUSTCODE_FALLBACK_MODELS`
+`JUSTCODE_YOLO=1`, `JUSTCODE_SHOW_REASONING=1`, `JUSTCODE_REASONING_EFFORT`
+(`none`, `minimal`, `low`, `medium`, `high`, or `max`), `JUSTCODE_FALLBACK_MODELS`
 (comma-separated), `JUSTCODE_AUTO_FALLBACK=0|1`, and the OpenRouter key variables
 `OPENROUTER_KEY` / `OPENROUTER_API_KEY`.
 
@@ -348,6 +381,17 @@ cargo test --workspace           # Rust tests
 cargo fmt --check
 cargo clippy --workspace
 ```
+
+The README screenshots are generated from the real widgets, not captured by hand:
+
+```bash
+cargo run --manifest-path tui/Cargo.toml --example render_demo
+```
+
+That draws each frame into a `TestBackend`, converts the buffer to SVG, and rasterises
+it to `docs/screenshots/*.png` with `rsvg-convert` (install `librsvg2-bin` if the PNGs
+are skipped). Edit the demo data in `tui/examples/render_demo.rs` to change what the
+screenshots show.
 
 For manual TUI work without spending quota, start any OpenAI-compatible mock that streams
 SSE (see `test/mock-server.ts` for a scriptable example), then point the TUI at it:

@@ -2,12 +2,20 @@ import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Agent } from "./agent.ts";
 import type { AgentUI, PermissionAnswer } from "./agent.ts";
+import {
+  AuditLog,
+  auditEnabled,
+  formatAuditEvent,
+  redact,
+  summarizeArgs,
+} from "./audit.ts";
 import { discoverCommands, expandCommand, findCommand } from "./commands.ts";
+import { CheckpointManager, formatCheckpoint, formatRewind } from "./checkpoints.ts";
 import {
   REASONING_EFFORTS,
   VERSION,
   applyOpenRouterKey,
-  estimateCost,
+  estimateCostWithPricing,
   loadConfig,
   parseReasoningEffort,
 } from "./config.ts";
@@ -18,8 +26,10 @@ import { readGitInfo } from "./git.ts";
 import { generateInstructions } from "./init.ts";
 import { expandMentions, listFiles } from "./mentions.ts";
 import { PermissionManager } from "./permissions.ts";
+import { PricingResolver } from "./pricing.ts";
 import { createProvider } from "./provider.ts";
 import { Session } from "./session.ts";
+import type { TurnUsage } from "./session.ts";
 import { bashTool } from "./tools/bash.ts";
 import { applyEdit } from "./tools/edit.ts";
 import { createTools } from "./tools/index.ts";
@@ -258,6 +268,19 @@ class RpcUI implements AgentUI {
     emitUsage();
   }
 
+  onTurnUsage(usage: TurnUsage): void {
+    emit({
+      type: "turn_usage",
+      index: usage.index,
+      model: usage.model,
+      input_tokens: usage.inputTokens,
+      output_tokens: usage.outputTokens,
+      cost: usage.cost ?? null,
+      duration_ms: usage.durationMs,
+      created_at: usage.createdAt,
+    });
+  }
+
   askPermission(
     toolName: string,
     summary: string,
@@ -324,6 +347,8 @@ if (args.reasoningEffort !== undefined) config.reasoningEffort = args.reasoningE
 applyOpenRouterKey(config, { cwd });
 
 const provider = createProvider(config);
+const pricingResolver = new PricingResolver(config, provider);
+void pricingResolver.load();
 
 const tools: Tool[] = createTools();
 const permissions = new PermissionManager(config, args.plan);
@@ -343,6 +368,9 @@ try {
   process.exit(1);
 }
 
+const audit = new AuditLog(session.id, { enabled: auditEnabled() });
+let checkpoints = new CheckpointManager(session);
+
 if (args.model) {
   session.model = config.model;
 } else if (session.model !== config.model) {
@@ -350,7 +378,17 @@ if (args.model) {
 }
 provider.setModel(config.model);
 
-let agent = new Agent({ provider, tools, permissions, session, config, ui });
+let agent = new Agent({
+  provider,
+  tools,
+  permissions,
+  session,
+  config,
+  ui,
+  audit,
+  checkpoints,
+  pricing: pricingResolver.cached(config.model),
+});
 
 function sessionValue(): Record<string, unknown> {
   return {
@@ -390,6 +428,11 @@ function emitState(): void {
 }
 
 function emitUsage(): void {
+  const cost = estimateCostWithPricing(
+    pricingResolver.cached(config.model),
+    session.inputTokens,
+    session.outputTokens,
+  );
   emit({
     type: "usage",
     input_tokens: session.inputTokens,
@@ -397,7 +440,8 @@ function emitUsage(): void {
     estimated: session.estimatedTokens(),
     context_window: config.contextWindow,
     messages: session.messages.length,
-    cost: estimateCost(config, session.inputTokens, session.outputTokens) ?? 0,
+    cost: cost ?? 0,
+    cost_known: cost !== undefined,
   });
 }
 
@@ -407,12 +451,65 @@ function emitHistory(): void {
     messages: session.messages.map((message) => ({
       role: message.role,
       content: typeof message.content === "string" ? message.content : null,
+      tool_call_id: message.tool_call_id ?? null,
+      tool_calls:
+        message.tool_calls?.map((call) => {
+          let summary = "";
+          try {
+            const tool = tools.find((candidate) => candidate.name === call.function.name);
+            const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            summary = tool?.summarize?.(args) ?? "";
+          } catch {
+            summary = "";
+          }
+          return {
+            id: call.id,
+            name: call.function.name,
+            summary,
+          };
+        }) ?? [],
     })),
   });
 }
 
+function checkpointValue(checkpoint: {
+  id: number;
+  label: string;
+  kind: string;
+  createdAt: number;
+  messageIndex: number;
+  inputTokens: number;
+  outputTokens: number;
+  fileCount: number;
+  partial: boolean;
+  gitClean: boolean;
+}): Record<string, unknown> {
+  return {
+    id: checkpoint.id,
+    label: checkpoint.label,
+    kind: checkpoint.kind,
+    created_at: checkpoint.createdAt,
+    message_index: checkpoint.messageIndex,
+    input_tokens: checkpoint.inputTokens,
+    output_tokens: checkpoint.outputTokens,
+    file_count: checkpoint.fileCount,
+    partial: checkpoint.partial,
+    git_clean: checkpoint.gitClean,
+  };
+}
+
 function rebuildAgent(): void {
-  agent = new Agent({ provider, tools, permissions, session, config, ui });
+  agent = new Agent({
+    provider,
+    tools,
+    permissions,
+    session,
+    config,
+    ui,
+    audit,
+    checkpoints,
+    pricing: pricingResolver.cached(config.model),
+  });
 }
 
 emit({
@@ -446,6 +543,7 @@ async function runPrompt(text: string): Promise<void> {
   running = true;
   const controller = new AbortController();
   currentController = controller;
+  agent.setPricing(pricingResolver.cached(config.model));
   emit({ type: "turn_start" });
   try {
     await agent.run(expandMentions(text, cwd), controller.signal);
@@ -478,7 +576,10 @@ async function checkConnection(): Promise<void> {
   emit({ type: "connection", state: "checking" });
   try {
     const models = await provider.listModels();
+    pricingResolver.setModels(models);
+    agent.setPricing(pricingResolver.cached(config.model));
     emit({ type: "connection", state: "online", models: models.length });
+    emitUsage();
   } catch (error) {
     // A missing /models route still means the host is reachable.
     if (error instanceof ProviderError && error.status === 404) {
@@ -510,6 +611,11 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         const model = stringArg(commandArgs, "model").trim();
         if (!model) throw new Error("model is required.");
         agent.setModel(model);
+        agent.setPricing(pricingResolver.cached(config.model));
+        void pricingResolver.load().then(() => {
+          agent.setPricing(pricingResolver.cached(config.model));
+          emitUsage();
+        });
         emit({ type: "model", model: config.model });
         emitState();
         ok({ model: config.model });
@@ -530,9 +636,12 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         const sessionId = stringArg(commandArgs, "id").trim();
         if (!sessionId) throw new Error("id is required.");
         session = Session.load(sessionId);
+        audit.setSession(session.id);
+        audit.event("session", { action: "load", id: session.id });
         config.model = session.model;
         provider.setModel(config.model);
         resetTodos();
+        checkpoints.setSession(session);
         rebuildAgent();
         emit({ type: "session", ...sessionValue() });
         emitState();
@@ -543,7 +652,9 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
       }
       case "session.clear":
         session.reset();
+        audit.event("session", { action: "clear" });
         resetTodos();
+        checkpoints.setSession(session);
         emit({ type: "session", ...sessionValue() });
         emitState();
         emitUsage();
@@ -552,6 +663,11 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         break;
       case "session.compact": {
         const compacted = await session.compact(provider, config);
+        audit.event("session", {
+          action: "compact",
+          compacted,
+          estimated_tokens: session.estimatedTokens(),
+        });
         emit({
           type: "notice",
           text: compacted
@@ -566,8 +682,79 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
       case "session.info":
         ok(sessionValue());
         break;
+      case "checkpoints.list": {
+        const rawLimit = commandArgs.limit;
+        const limit =
+          typeof rawLimit === "number" && Number.isFinite(rawLimit)
+            ? Math.max(1, Math.min(100, Math.floor(rawLimit)))
+            : 20;
+        const list = checkpoints.history(limit);
+        ok({
+          checkpoints: list.map(checkpointValue),
+          lines: list.map(formatCheckpoint),
+        });
+        break;
+      }
+      case "checkpoint.create": {
+        if (running) {
+          throw new Error("Wait for the current request to finish.");
+        }
+        const label = stringArg(commandArgs, "label").trim().slice(0, 120);
+        const checkpoint = checkpoints.manual(label);
+        audit.event("checkpoint", {
+          action: "create",
+          id: checkpoint.id,
+          label: checkpoint.label,
+        });
+        ok({
+          checkpoint: checkpointValue(checkpoint),
+          line: formatCheckpoint(checkpoint),
+        });
+        break;
+      }
+      case "checkpoint.rewind": {
+        if (running) {
+          throw new Error("Wait for the current request to finish.");
+        }
+        const rawId = commandArgs.id;
+        const id =
+          typeof rawId === "number"
+            ? Math.floor(rawId)
+            : Number.parseInt(String(rawId ?? ""), 10);
+        if (!Number.isFinite(id) || id <= 0) {
+          throw new Error("A checkpoint id is required.");
+        }
+        const result = checkpoints.rewind(id);
+        audit.event("checkpoint", {
+          action: "rewind",
+          id: result.checkpoint.id,
+          pre_rewind_id: result.preRewindId,
+          restored_files: result.restoredFiles.length,
+          removed_files: result.removedFiles.length,
+          partial: result.partial,
+        });
+        emit({ type: "session", ...sessionValue() });
+        emitState();
+        emitUsage();
+        emitHistory();
+        ok({
+          checkpoint: checkpointValue(result.checkpoint),
+          pre_rewind_id: result.preRewindId,
+          restored_files: result.restoredFiles,
+          removed_files: result.removedFiles,
+          warnings: result.warnings,
+          partial: result.partial,
+          line: formatRewind(result),
+        });
+        break;
+      }
       case "plan.set":
         permissions.setPlanMode(commandArgs.enabled === true);
+        audit.event("mode", {
+          action: "plan",
+          plan: permissions.isPlanMode(),
+          mode: permissions.mode(),
+        });
         emitState();
         ok({ plan: permissions.isPlanMode() });
         break;
@@ -576,12 +763,18 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         if (!permissions.setMode(mode)) {
           throw new Error(`Unknown mode "${mode}". Use plan or build.`);
         }
+        audit.event("mode", {
+          action: "set",
+          plan: permissions.isPlanMode(),
+          mode: permissions.mode(),
+        });
         emitState();
         ok({ mode: permissions.mode() });
         break;
       }
       case "yolo.set":
         config.yolo = commandArgs.enabled === true;
+        audit.event("mode", { action: "yolo", yolo: config.yolo });
         emitState();
         ok({ yolo: config.yolo });
         break;
@@ -616,16 +809,46 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         ok({ reasoning_effort: effort ?? null });
         break;
       }
-      case "cost.get":
+      case "cost.get": {
+        const cost = estimateCostWithPricing(
+          pricingResolver.cached(config.model),
+          session.inputTokens,
+          session.outputTokens,
+        );
         ok({
           session: sessionValue(),
           estimated_tokens: session.estimatedTokens(),
           input_tokens: session.inputTokens,
           output_tokens: session.outputTokens,
           context_window: config.contextWindow,
-          cost: estimateCost(config, session.inputTokens, session.outputTokens) ?? 0,
+          cost: cost ?? 0,
+          cost_known: cost !== undefined,
+          turns: session.recentTurns(20).map((turn) => ({
+            index: turn.index,
+            model: turn.model,
+            input_tokens: turn.inputTokens,
+            output_tokens: turn.outputTokens,
+            cost: turn.cost ?? null,
+            duration_ms: turn.durationMs,
+            created_at: turn.createdAt,
+          })),
         });
         break;
+      }
+      case "audit.list": {
+        const rawLimit = commandArgs.limit;
+        const limit =
+          typeof rawLimit === "number" && Number.isFinite(rawLimit)
+            ? Math.max(1, Math.min(500, Math.floor(rawLimit)))
+            : 50;
+        const events = audit.tail(limit);
+        ok({
+          path: audit.path,
+          events,
+          lines: events.map(formatAuditEvent),
+        });
+        break;
+      }
       case "tools.list":
         ok(
           tools.map((tool) => ({
@@ -650,14 +873,24 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
         const command = findCommand(discoverCommands(cwd), name);
         if (!command) throw new Error(`Unknown command: ${name}`);
         const prompt = expandCommand(command, stringArg(commandArgs, "arguments"));
+        audit.event("command", {
+          action: "custom",
+          name: command.name,
+          prompt: redact(prompt.slice(0, 500)),
+        });
         emit({ type: "notice", text: `Ran /${command.name}.` });
         ok({ name: command.name });
         const previousModel = command.model ? config.model : undefined;
+        const previousPricing = previousModel
+          ? pricingResolver.cached(previousModel)
+          : undefined;
         if (command.model) agent.setModel(command.model);
         void runPrompt(prompt).finally(() => {
           if (previousModel) {
             agent.setModel(previousModel);
+            agent.setPricing(previousPricing);
             emitState();
+            emitUsage();
           }
         });
         break;
@@ -677,7 +910,16 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
           throw new Error('Permission for "bash" is set to deny.');
         }
         const started = Date.now();
+        audit.event("shell", {
+          action: "run",
+          args: summarizeArgs("bash", { command }),
+        });
         const output = await bashTool.execute({ command }, { cwd, config });
+        audit.event("shell", {
+          action: "result",
+          duration_ms: Date.now() - started,
+          bytes: Buffer.byteLength(output),
+        });
         ok({ output, duration_ms: Date.now() - started });
         emitState();
         break;

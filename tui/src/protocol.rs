@@ -23,11 +23,25 @@ pub struct SessionInfo {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct HistoryToolCall {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct HistoryMessage {
     #[serde(default)]
     pub role: String,
     #[serde(default)]
     pub content: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<HistoryToolCall>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,6 +124,20 @@ pub enum Event {
         messages: u64,
         #[serde(default)]
         cost: f64,
+    },
+    TurnUsage {
+        #[serde(default)]
+        index: u64,
+        #[serde(default)]
+        model: String,
+        #[serde(default)]
+        input_tokens: u64,
+        #[serde(default)]
+        output_tokens: u64,
+        #[serde(default)]
+        cost: Option<f64>,
+        #[serde(default)]
+        duration_ms: u64,
     },
     Status {
         #[serde(default)]
@@ -240,6 +268,24 @@ mod tests {
             serde_json::from_str(r#"{"type":"usage","estimated":100,"context_window":1000}"#)
                 .unwrap();
         assert!(matches!(usage, Event::Usage { estimated: 100, .. }));
+    }
+
+    #[test]
+    fn parses_turn_usage() {
+        let usage: Event = serde_json::from_str(
+            r#"{"type":"turn_usage","index":2,"input_tokens":100,"output_tokens":20,"cost":0.01}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            usage,
+            Event::TurnUsage {
+                index: 2,
+                input_tokens: 100,
+                output_tokens: 20,
+                cost: Some(cost),
+                ..
+            } if (cost - 0.01).abs() < f64::EPSILON
+        ));
     }
 
     #[test]

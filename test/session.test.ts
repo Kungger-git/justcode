@@ -38,6 +38,36 @@ test("sessions persist and reload", () => {
   assert.equal(Session.latest(cwd)?.id, session.id);
 });
 
+test("records per-turn usage and clears it on reset", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-turns-"));
+  const session = Session.create(cwd, "test-model");
+  const first = session.recordTurn({
+    model: "test-model",
+    inputTokens: 100,
+    outputTokens: 20,
+    cost: 0.01,
+    durationMs: 50,
+  });
+  const second = session.recordTurn({
+    model: "test-model",
+    inputTokens: 200,
+    outputTokens: 40,
+    durationMs: 75,
+  });
+
+  assert.equal(first.index, 1);
+  assert.equal(second.index, 2);
+  const turns = session.recentTurns(10);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[0].index, 2);
+  assert.equal(turns[0].inputTokens, 200);
+  assert.equal(turns[0].cost, undefined);
+  assert.equal(turns[1].cost, 0.01);
+
+  session.reset();
+  assert.deepEqual(session.recentTurns(10), []);
+});
+
 test("compaction summarizes older messages and keeps recent ones", async () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "justcode-compact-"));
   const server = await startMockServer([{ content: "The user asked to fix tests; a.ts was edited." }]);

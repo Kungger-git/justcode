@@ -238,7 +238,11 @@ Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--build`
 | `/plan` | toggle read-only plan mode |
 | `/mode [name]` | set `plan` or `build` |
 | `/commands` | list custom Markdown commands |
-| `/cost` | token totals and estimated context |
+| `/cost` | token totals, estimated cost, and recent turns |
+| `/audit [n]` | show recent audit entries for this session |
+| `/checkpoints [n]` | list automatic and manual checkpoints |
+| `/checkpoint [label]` | create a manual checkpoint |
+| `/rewind <id>` | restore a checkpoint's conversation and files |
 | `/init` | generate a `JUSTCODE.md` for this repository |
 | `/tools` | list tools and their permission modes |
 | `/connection` | show and re-check the endpoint |
@@ -271,6 +275,24 @@ When a tool needs approval you can allow it once, allow it for the session, or d
 justcode starts in Plan mode, which blocks every non-read-only tool. Switch to Build mode
 (`--build`, `/mode build`, or `Shift+Tab`) to let writes, edits, and bash ask first.
 `--yolo` (or `/yolo`) skips prompts entirely.
+
+## Audit log and checkpoints
+
+Every session writes an append-only JSONL audit log to
+`~/.local/share/justcode/audit/<session-id>.jsonl`. Entries record prompts, tool
+decisions, permission answers, command runs, and mode changes. File bodies and
+tool output are never written: writes and edits are reduced to paths, sizes, and
+hashes, and secret-looking keys and values are redacted. Set `JUSTCODE_AUDIT=0`
+to disable logging. Use `/audit [n]` to view recent entries.
+
+justcode creates a checkpoint automatically before each turn, plus a manual one
+on `/checkpoint`. Checkpoints snapshot the conversation, token totals, todos, and
+the pre-edit contents of files changed by `write`, `edit`, and `multiedit`.
+`/rewind <id>` restores that state and creates a pre-rewind checkpoint first, so
+the rewind itself can be undone. In a clean git repository, tracked and new
+untracked changes made by `bash` are reverted too; otherwise checkpoints are
+marked partial. File snapshots are content-addressed under
+`~/.local/share/justcode/checkpoints/blobs/`.
 
 ## Configuration
 

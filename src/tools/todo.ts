@@ -15,6 +15,30 @@ export function resetTodos(): void {
   nextId = 1;
 }
 
+/** Serializable snapshot used by checkpoints. */
+export function snapshotTodos(): TodoItem[] {
+  return todos.map((todo) => ({ ...todo }));
+}
+
+/** Restore a snapshot produced by snapshotTodos. */
+export function restoreTodos(snapshot: unknown): void {
+  if (!Array.isArray(snapshot)) return;
+  todos.length = 0;
+  nextId = 1;
+  for (const raw of snapshot) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Partial<TodoItem>;
+    if (typeof item.text !== "string") continue;
+    const id = typeof item.id === "number" && item.id > 0 ? item.id : nextId;
+    const status =
+      item.status === "done" || item.status === "in_progress"
+        ? item.status
+        : "pending";
+    todos.push({ id, text: item.text, status });
+    nextId = Math.max(nextId, id + 1);
+  }
+}
+
 function render(): string {
   if (todos.length === 0) return "(todo list is empty)";
   const icon = (status: TodoItem["status"]) =>

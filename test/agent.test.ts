@@ -5,10 +5,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { Agent } from "../src/agent.ts";
 import type { AgentUI } from "../src/agent.ts";
+import { CheckpointManager } from "../src/checkpoints.ts";
 import { defaultConfig } from "../src/config.ts";
 import { PermissionManager } from "../src/permissions.ts";
 import { Provider } from "../src/provider.ts";
 import { Session } from "../src/session.ts";
+import type { TurnUsage } from "../src/session.ts";
 import { createTools } from "../src/tools/index.ts";
 import { startMockServer } from "./mock-server.ts";
 
@@ -84,6 +86,115 @@ test("agent executes a tool call and returns the final answer", async () => {
     assert.equal(session.outputTokens, 30);
     assert.equal(server.requests, 2);
     assert.equal(session.messages.at(-1)?.role, "assistant");
+  } finally {
+    await server.close();
+  }
+});
+
+test("agent reports per-turn token usage and cost", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      toolCalls: [
+        {
+          id: "call_1",
+          name: "write",
+          arguments: JSON.stringify({ path: "out.txt", content: "hello\n" }),
+        },
+      ],
+      usage: { prompt_tokens: 100, completion_tokens: 20 },
+    },
+    { content: "Done.", usage: { prompt_tokens: 120, completion_tokens: 10 } },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: 512,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const turns: TurnUsage[] = [];
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      pricing: { input: 1, output: 2 },
+      ui: {
+        onText() {},
+        onTurnUsage(usage) {
+          turns.push(usage);
+        },
+      },
+    });
+
+    await agent.run("create out.txt");
+
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0].index, 1);
+    assert.equal(turns[0].inputTokens, 220);
+    assert.equal(turns[0].outputTokens, 30);
+    assert.ok(Math.abs((turns[0].cost ?? 0) - 0.00028) < 1e-9);
+    assert.equal(session.recentTurns(10)[0].index, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("agent checkpoints a turn and rewinds the change", async () => {
+  const cwd = workspace();
+  writeFileSync(path.join(cwd, "note.txt"), "original\n");
+  const server = await startMockServer([
+    {
+      toolCalls: [
+        {
+          id: "call_1",
+          name: "write",
+          arguments: JSON.stringify({ path: "note.txt", content: "changed\n" }),
+        },
+      ],
+    },
+    { content: "Updated note.txt." },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: 512,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const checkpoints = new CheckpointManager(session);
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      checkpoints,
+      ui: { onText() {} },
+    });
+
+    await agent.run("change note.txt");
+    assert.equal(readFileSync(path.join(cwd, "note.txt"), "utf8"), "changed\n");
+
+    const list = checkpoints.history(10);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].fileCount, 1);
+
+    checkpoints.rewind(list[0].id);
+    assert.equal(readFileSync(path.join(cwd, "note.txt"), "utf8"), "original\n");
+    assert.equal(session.messages.length, 0);
   } finally {
     await server.close();
   }

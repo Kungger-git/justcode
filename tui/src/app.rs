@@ -30,6 +30,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Set reasoning effort (off, low, medium, high, max)",
     ),
     ("/cost", "Show token totals and context usage"),
+    ("/audit", "Show the audit log for this session"),
+    ("/checkpoints", "List checkpoints for this session"),
+    ("/checkpoint", "Create a manual checkpoint"),
+    ("/rewind", "Restore a checkpoint by id (rewind <id>)"),
     ("/tools", "Show available tools and their permissions"),
     ("/connection", "Re-check the model endpoint"),
     ("/init", "Generate a JUSTCODE.md for this repository"),
@@ -181,6 +185,10 @@ pub enum RequestKind {
     Sessions,
     Tools,
     Cost,
+    Audit,
+    Checkpoints,
+    Checkpoint,
+    Rewind,
     Commands,
     Files,
     Shell(usize),
@@ -628,6 +636,18 @@ impl App {
                     cost,
                 };
             }
+            Event::TurnUsage {
+                index,
+                input_tokens,
+                output_tokens,
+                cost,
+                ..
+            } => {
+                self.notice(
+                    NoticeKind::Info,
+                    format_turn_usage(index, input_tokens, output_tokens, cost),
+                );
+            }
             Event::Status { text } => {
                 self.status = text;
             }
@@ -786,6 +806,58 @@ impl App {
                                 );
                             }
                         }
+                        RequestKind::Audit => {
+                            if ok {
+                                self.notice(NoticeKind::Info, format_audit(value.as_ref()));
+                            } else {
+                                self.notice(
+                                    NoticeKind::Error,
+                                    format!(
+                                        "Could not read audit log: {}",
+                                        error.unwrap_or_default()
+                                    ),
+                                );
+                            }
+                        }
+                        RequestKind::Checkpoints => {
+                            if ok {
+                                self.notice(NoticeKind::Info, format_checkpoints(value.as_ref()));
+                            } else {
+                                self.notice(
+                                    NoticeKind::Error,
+                                    format!(
+                                        "Could not list checkpoints: {}",
+                                        error.unwrap_or_default()
+                                    ),
+                                );
+                            }
+                        }
+                        RequestKind::Checkpoint => {
+                            if ok {
+                                self.notice(
+                                    NoticeKind::Info,
+                                    format_checkpoint_created(value.as_ref()),
+                                );
+                            } else {
+                                self.notice(
+                                    NoticeKind::Error,
+                                    format!(
+                                        "Could not create checkpoint: {}",
+                                        error.unwrap_or_default()
+                                    ),
+                                );
+                            }
+                        }
+                        RequestKind::Rewind => {
+                            if ok {
+                                self.notice(NoticeKind::Info, format_rewind(value.as_ref()));
+                            } else {
+                                self.notice(
+                                    NoticeKind::Error,
+                                    format!("Could not rewind: {}", error.unwrap_or_default()),
+                                );
+                            }
+                        }
                         RequestKind::Commands => {
                             if ok {
                                 self.commands = value
@@ -881,21 +953,45 @@ impl App {
         let mut shown = 0usize;
         let mut prompts = Vec::new();
         for message in messages {
-            let Some(content) = message.content.as_deref() else {
-                continue;
-            };
-            if content.trim().is_empty() {
-                continue;
-            }
+            let content = message.content.as_deref().unwrap_or("");
             match message.role.as_str() {
                 "user" => {
+                    if content.trim().is_empty() {
+                        continue;
+                    }
                     self.entries.push(Entry::User(content.to_string()));
                     prompts.push(content.to_string());
                     shown += 1;
                 }
                 "assistant" => {
-                    self.entries.push(Entry::Assistant(content.to_string()));
-                    shown += 1;
+                    if !content.trim().is_empty() {
+                        self.entries.push(Entry::Assistant(content.to_string()));
+                        shown += 1;
+                    }
+                    for call in &message.tool_calls {
+                        let card = ToolCard {
+                            name: call.name.clone(),
+                            summary: call.summary.clone(),
+                            output: None,
+                            duration_ms: 0,
+                            is_error: false,
+                            expanded: false,
+                        };
+                        self.tools.insert(call.id.clone(), self.entries.len());
+                        self.entries.push(Entry::Tool(card));
+                    }
+                }
+                "tool" => {
+                    let Some(id) = message.tool_call_id.as_deref() else {
+                        continue;
+                    };
+                    let Some(index) = self.tools.get(id).copied() else {
+                        continue;
+                    };
+                    if let Some(Entry::Tool(card)) = self.entries.get_mut(index) {
+                        card.output = Some(content.to_string());
+                        card.is_error = content.starts_with("Error:");
+                    }
                 }
                 _ => {}
             }
@@ -1161,6 +1257,34 @@ impl App {
                 }
             }
             "/cost" => self.new_request(RequestKind::Cost, "cost.get", json!({})),
+            "/audit" => self.new_request(RequestKind::Audit, "audit.list", json!({ "limit": 50 })),
+            "/checkpoints" => self.new_request(
+                RequestKind::Checkpoints,
+                "checkpoints.list",
+                json!({ "limit": 50 }),
+            ),
+            "/checkpoint" => self.new_request(
+                RequestKind::Checkpoint,
+                "checkpoint.create",
+                json!({ "label": argument }),
+            ),
+            "/rewind" => {
+                let id = argument.trim().parse::<u64>();
+                match id {
+                    Ok(id) => self.new_request(
+                        RequestKind::Rewind,
+                        "checkpoint.rewind",
+                        json!({ "id": id }),
+                    ),
+                    Err(_) => {
+                        self.notice(
+                            NoticeKind::Warn,
+                            "Usage: /rewind <checkpoint-id>  (see /checkpoints)",
+                        );
+                        Action::None
+                    }
+                }
+            }
             "/tools" => {
                 self.notice(NoticeKind::Info, "Loading tool permissions…");
                 self.new_request(RequestKind::Tools, "tools.list", json!({}))
@@ -1738,6 +1862,19 @@ fn notify(title: &str, body: &str) {
     }
 }
 
+fn format_turn_usage(
+    index: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    cost: Option<f64>,
+) -> String {
+    let cost = match cost {
+        Some(cost) => format!("${cost:.4}"),
+        None => "cost unknown".to_string(),
+    };
+    format!("Turn {index}: {input_tokens} in / {output_tokens} out · {cost}")
+}
+
 fn format_cost(value: Option<&Value>) -> String {
     let Some(value) = value else {
         return "No usage reported.".to_string();
@@ -1749,19 +1886,131 @@ fn format_cost(value: Option<&Value>) -> String {
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let cost = value.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
-    format!(
+    let cost_known = value
+        .get("cost_known")
+        .and_then(Value::as_bool)
+        .unwrap_or(cost > 0.0);
+    let cost_text = if cost_known {
+        format!("${cost:.4}")
+    } else {
+        "unknown (no pricing configured or advertised)".to_string()
+    };
+    let mut text = format!(
         "tokens: {} in / {} out\nestimated context: {} / {}\nmessages: {}\nestimated cost: {}",
         get("input_tokens"),
         get("output_tokens"),
         get("estimated_tokens"),
         get("context_window"),
         messages,
-        if cost > 0.0 {
-            format!("${cost:.4}")
-        } else {
-            "set pricing in config".to_string()
+        cost_text
+    );
+    let turns = value
+        .get("turns")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !turns.is_empty() {
+        text.push_str("\nRecent turns:");
+        for turn in turns.iter().take(10) {
+            let index = turn.get("index").and_then(Value::as_u64).unwrap_or(0);
+            let input = turn
+                .get("input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let output = turn
+                .get("output_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let turn_cost = match turn.get("cost").and_then(Value::as_f64) {
+                Some(cost) => format!("${cost:.4}"),
+                None => "unknown".to_string(),
+            };
+            text.push_str(&format!(
+                "\n  {index:>3}  {input} in / {output} out  {turn_cost}"
+            ));
         }
-    )
+    }
+    text
+}
+
+fn format_audit(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "No audit entries.".to_string();
+    };
+    let path = value.get("path").and_then(Value::as_str).unwrap_or("");
+    let lines = value
+        .get("lines")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if lines.is_empty() {
+        return if path.is_empty() {
+            "No audit entries yet.".to_string()
+        } else {
+            format!("No audit entries yet.\n{path}")
+        };
+    }
+    let mut text = String::from("Recent audit entries (newest first):\n");
+    for line in lines.iter().filter_map(Value::as_str).rev().take(30) {
+        text.push_str("  ");
+        text.push_str(line);
+        text.push('\n');
+    }
+    if !path.is_empty() {
+        text.push_str(&format!("\n{path}"));
+    }
+    text.trim_end().to_string()
+}
+
+fn format_checkpoints(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "No checkpoints.".to_string();
+    };
+    let lines = value
+        .get("lines")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if lines.is_empty() {
+        return "No checkpoints yet. They are created automatically each turn.".to_string();
+    }
+    let mut text = String::from("Checkpoints (newest first):\n");
+    for line in lines.iter().filter_map(Value::as_str).take(30) {
+        text.push_str("  ");
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str("\nRewind with /rewind <id>.");
+    text
+}
+
+fn format_checkpoint_created(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "Checkpoint created.".to_string();
+    };
+    value
+        .get("line")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| "Checkpoint created.".to_string())
+}
+
+fn format_rewind(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "Rewound.".to_string();
+    };
+    let mut text = value
+        .get("line")
+        .and_then(Value::as_str)
+        .unwrap_or("Rewound.")
+        .to_string();
+    if let Some(warnings) = value.get("warnings").and_then(Value::as_array) {
+        for warning in warnings.iter().filter_map(Value::as_str) {
+            text.push_str("\n");
+            text.push_str(warning);
+        }
+    }
+    text
 }
 
 fn format_tools(value: Option<Value>) -> String {
@@ -2059,6 +2308,51 @@ mod tests {
     }
 
     #[test]
+    fn resumed_history_replays_tool_cards_and_results() {
+        let mut app = app();
+        app.on_event(Event::History {
+            messages: vec![
+                HistoryMessage {
+                    role: "user".to_string(),
+                    content: Some("read the file".to_string()),
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
+                },
+                HistoryMessage {
+                    role: "assistant".to_string(),
+                    content: None,
+                    tool_call_id: None,
+                    tool_calls: vec![crate::protocol::HistoryToolCall {
+                        id: "call_1".to_string(),
+                        name: "read".to_string(),
+                        summary: "src/main.ts".to_string(),
+                    }],
+                },
+                HistoryMessage {
+                    role: "tool".to_string(),
+                    content: Some("Error: missing file".to_string()),
+                    tool_call_id: Some("call_1".to_string()),
+                    tool_calls: Vec::new(),
+                },
+            ],
+        });
+
+        let cards: Vec<&ToolCard> = app
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool(card) => Some(card),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].name, "read");
+        assert_eq!(cards[0].summary, "src/main.ts");
+        assert_eq!(cards[0].output.as_deref(), Some("Error: missing file"));
+        assert!(cards[0].is_error);
+    }
+
+    #[test]
     fn resumed_session_prompts_are_searchable() {
         let mut app = app();
         app.on_event(Event::History {
@@ -2066,14 +2360,20 @@ mod tests {
                 HistoryMessage {
                     role: "user".to_string(),
                     content: Some("fix the parser regression".to_string()),
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
                 },
                 HistoryMessage {
                     role: "assistant".to_string(),
                     content: Some("Done.".to_string()),
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
                 },
                 HistoryMessage {
                     role: "user".to_string(),
                     content: Some("write the docs".to_string()),
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
                 },
             ],
         });

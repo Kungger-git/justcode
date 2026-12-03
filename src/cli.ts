@@ -5,14 +5,24 @@ import { createInterface } from "node:readline";
 import type { Interface as ReadlineInterface } from "node:readline";
 import { Agent } from "./agent.ts";
 import type { AgentUI, PermissionAnswer } from "./agent.ts";
+import {
+  AuditLog,
+  auditEnabled,
+  formatAuditEvent,
+} from "./audit.ts";
 import { discoverCommands, expandCommand, findCommand } from "./commands.ts";
+import {
+  CheckpointManager,
+  formatCheckpoint,
+  formatRewind,
+} from "./checkpoints.ts";
 import {
   DEFAULT_MODEL,
   REASONING_EFFORTS,
   VERSION,
   applyOpenRouterKey,
   dataDir,
-  estimateCost,
+  estimateCostWithPricing,
   loadConfig,
   parseReasoningEffort,
 } from "./config.ts";
@@ -21,6 +31,7 @@ import { isAbortError } from "./errors.ts";
 import { generateInstructions } from "./init.ts";
 import { expandMentions } from "./mentions.ts";
 import { PermissionManager } from "./permissions.ts";
+import { PricingResolver } from "./pricing.ts";
 import { createProvider } from "./provider.ts";
 import type { Provider } from "./provider.ts";
 import {
@@ -36,6 +47,7 @@ import {
   warn,
 } from "./render.ts";
 import { Session } from "./session.ts";
+import type { TurnUsage } from "./session.ts";
 import { bashTool } from "./tools/bash.ts";
 import { createTools } from "./tools/index.ts";
 import { resetTodos } from "./tools/todo.ts";
@@ -197,7 +209,8 @@ ${style.bold("Options")}
   -v, --version         show the version
 
 ${style.bold("Slash commands")}  /help /clear /compact /model /models /sessions
-                     /resume /plan /mode /commands /cost /init /tools
+                     /resume /plan /mode /commands /cost /audit /init /tools
+                     /checkpoints /checkpoint /rewind
                      /connection /verbose /reasoning /think /yolo /exit
 
 ${style.bold("Composer")}  prefix ! to run a shell command, use @path to attach a file
@@ -394,6 +407,18 @@ class TerminalUI implements AgentUI {
     // Totals are available through /cost.
   }
 
+  onTurnUsage(usage: TurnUsage): void {
+    this.spinner.stop();
+    this.finishText();
+    const cost =
+      usage.cost === undefined ? "cost unknown" : `$${usage.cost.toFixed(4)}`;
+    const line =
+      `turn ${usage.index}: ${usage.inputTokens.toLocaleString()} in / ` +
+      `${usage.outputTokens.toLocaleString()} out · ${cost}`;
+    if (this.printMode) process.stderr.write(style.dim(line + "\n"));
+    else process.stdout.write(`  ${style.dim(line)}\n`);
+  }
+
   async askPermission(
     toolName: string,
     summary: string,
@@ -524,6 +549,8 @@ async function main(): Promise<void> {
   applyOpenRouterKey(config, { cwd });
 
   const provider = createProvider(config);
+  const pricingResolver = new PricingResolver(config, provider);
+  void pricingResolver.load();
   const tools: Tool[] = createTools();
   const permissions = new PermissionManager(config, args.plan);
   const customCommands = discoverCommands(cwd);
@@ -558,8 +585,20 @@ async function main(): Promise<void> {
   }
   provider.setModel(config.model);
 
+  const audit = new AuditLog(session.id, { enabled: auditEnabled() });
+  let checkpoints = new CheckpointManager(session);
   const ui = new TerminalUI(config, cleanStdout, args.verbose);
-  let agent = new Agent({ provider, tools, permissions, session, config, ui });
+  let agent = new Agent({
+    provider,
+    tools,
+    permissions,
+    session,
+    config,
+    ui,
+    audit,
+    checkpoints,
+    pricing: pricingResolver.cached(config.model),
+  });
 
   const onClose = () => {
     try {
@@ -694,7 +733,17 @@ async function main(): Promise<void> {
   rl.on("SIGINT", sigint);
 
   const rebuildAgent = () => {
-    agent = new Agent({ provider, tools, permissions, session, config, ui });
+    agent = new Agent({
+      provider,
+      tools,
+      permissions,
+      session,
+      config,
+      ui,
+      audit,
+      checkpoints,
+      pricing: pricingResolver.cached(config.model),
+    });
   };
 
   const promptMultiline = async (): Promise<string | null> => {
@@ -728,7 +777,9 @@ async function main(): Promise<void> {
         return true;
       case "/clear":
         session.reset();
+        audit.event("session", { action: "clear" });
         resetTodos();
+        checkpoints.setSession(session);
         success("Conversation cleared.");
         return true;
       case "/compact": {
@@ -750,6 +801,10 @@ async function main(): Promise<void> {
       case "/model":
         if (value) {
           agent.setModel(value);
+          agent.setPricing(pricingResolver.cached(config.model));
+          void pricingResolver.load().then(() => {
+            agent.setPricing(pricingResolver.cached(config.model));
+          });
           success(`Model set to ${value}.`);
         } else {
           info(`Current model: ${config.model}`);
@@ -760,6 +815,7 @@ async function main(): Promise<void> {
         ui.onStatus("Loading models…");
         try {
           const models = await provider.listModels();
+          pricingResolver.setModels(models);
           ui.onStatus("");
           const format = (model: { id: string; name?: string; context?: number }) =>
             `  ${model.id === config.model ? style.green("*") : " "} ${style.bold(model.id)}` +
@@ -785,9 +841,12 @@ async function main(): Promise<void> {
         }
         try {
           session = Session.load(value);
+          audit.setSession(session.id);
+          audit.event("session", { action: "load", id: session.id });
           config.model = session.model;
           provider.setModel(config.model);
           resetTodos();
+          checkpoints = new CheckpointManager(session);
           rebuildAgent();
           success(`Resumed ${session.id} — ${session.title || "(untitled)"}`);
         } catch (err) {
@@ -797,6 +856,11 @@ async function main(): Promise<void> {
       }
       case "/plan":
         permissions.setPlanMode(!permissions.isPlanMode());
+        audit.event("mode", {
+          action: "plan",
+          plan: permissions.isPlanMode(),
+          mode: permissions.mode(),
+        });
         success(
           permissions.isPlanMode()
             ? "Plan mode on (read-only)."
@@ -813,6 +877,11 @@ async function main(): Promise<void> {
           warn(`Unknown mode "${value}". Use plan or build.`);
           return true;
         }
+        audit.event("mode", {
+          action: "set",
+          plan: permissions.isPlanMode(),
+          mode: permissions.mode(),
+        });
         success(
           permissions.isPlanMode()
             ? "Plan mode on (read-only)."
@@ -835,6 +904,7 @@ async function main(): Promise<void> {
       }
       case "/yolo":
         config.yolo = !config.yolo;
+        audit.event("mode", { action: "yolo", yolo: config.yolo });
         warn(config.yolo ? "Auto-approve on. Tools run without prompts." : "Auto-approve off.");
         return true;
       case "/verbose":
@@ -873,14 +943,92 @@ async function main(): Promise<void> {
         );
         return true;
       }
-      case "/cost":
+      case "/cost": {
+        const cost = estimateCostWithPricing(
+          pricingResolver.cached(config.model),
+          session.inputTokens,
+          session.outputTokens,
+        );
         process.stdout.write(
           `${style.bold("Session")} ${session.id}\n` +
             `  messages: ${session.messages.length}  ·  estimated context: ~${session.estimatedTokens().toLocaleString()} tokens\n` +
             `  tokens reported: ${session.inputTokens.toLocaleString()} in / ${session.outputTokens.toLocaleString()} out\n` +
-            `  estimated cost: ${estimateCost(config, session.inputTokens, session.outputTokens)?.toFixed(4) ?? "set pricing in config"}\n`,
+            `  estimated cost: ${cost === undefined ? "unknown (no pricing configured or advertised)" : `$${cost.toFixed(4)}`}\n`,
         );
+        const turns = session.recentTurns(10);
+        if (turns.length > 0) {
+          process.stdout.write(style.bold("Recent turns") + "\n");
+          for (const turn of turns) {
+            const turnCost =
+              turn.cost === undefined ? "unknown" : `$${turn.cost.toFixed(4)}`;
+            process.stdout.write(
+              `  ${String(turn.index).padStart(3)}  ${style.dim(turn.model)}  ` +
+                `${turn.inputTokens.toLocaleString()} in / ${turn.outputTokens.toLocaleString()} out  ${turnCost}\n`,
+            );
+          }
+        }
         return true;
+      }
+      case "/audit": {
+        const requested = Number.parseInt(value, 10);
+        const limit = Number.isFinite(requested)
+          ? Math.max(1, Math.min(200, requested))
+          : 20;
+        const events = audit.tail(limit);
+        if (events.length === 0) {
+          info("No audit entries yet for this session.");
+        } else {
+          for (const event of events) {
+            process.stdout.write(`  ${formatAuditEvent(event)}\n`);
+          }
+        }
+        info(`Audit log: ${audit.path}`);
+        return true;
+      }
+      case "/checkpoints": {
+        const requested = Number.parseInt(value, 10);
+        const limit = Number.isFinite(requested)
+          ? Math.max(1, Math.min(100, requested))
+          : 20;
+        const list = checkpoints.history(limit);
+        if (list.length === 0) {
+          info("No checkpoints yet. They are created automatically each turn.");
+        } else {
+          for (const checkpoint of list) {
+            process.stdout.write(`  ${formatCheckpoint(checkpoint)}\n`);
+          }
+        }
+        return true;
+      }
+      case "/checkpoint": {
+        const checkpoint = checkpoints.manual(value.slice(0, 120));
+        success(`Created checkpoint #${checkpoint.id}.`);
+        return true;
+      }
+      case "/rewind": {
+        const id = Number.parseInt(value, 10);
+        if (!Number.isFinite(id) || id <= 0) {
+          info("Usage: /rewind <checkpoint-id>  (see /checkpoints)");
+          return true;
+        }
+        try {
+          const result = checkpoints.rewind(id);
+          if (result.partial) {
+            warn("This checkpoint was partial; some changes may remain.");
+          }
+          for (const warning of result.warnings) warn(warning);
+          success(formatRewind(result));
+          if (result.restoredFiles.length > 0) {
+            info(`Restored: ${result.restoredFiles.join(", ")}`);
+          }
+          if (result.removedFiles.length > 0) {
+            info(`Removed: ${result.removedFiles.join(", ")}`);
+          }
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        return true;
+      }
       case "/tools":
         for (const tool of tools) {
           const mode = config.yolo
@@ -920,7 +1068,9 @@ async function main(): Promise<void> {
 
   const runTurn = async (text: string, modelOverride?: string): Promise<void> => {
     const previousModel = config.model;
+    const previousPricing = pricingResolver.cached(previousModel);
     if (modelOverride) agent.setModel(modelOverride);
+    agent.setPricing(pricingResolver.cached(config.model));
     busy = true;
     controller = new AbortController();
     ui.onStatus("Thinking…");
@@ -937,7 +1087,10 @@ async function main(): Promise<void> {
     } finally {
       busy = false;
       controller = undefined;
-      if (modelOverride) agent.setModel(previousModel);
+      if (modelOverride) {
+        agent.setModel(previousModel);
+        agent.setPricing(previousPricing);
+      }
       session.save();
     }
   };

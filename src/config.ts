@@ -109,17 +109,26 @@ export function defaultConfig(): Config {
   };
 }
 
+/** Estimate a cost from per-million-token prices. */
+export function estimateCostWithPricing(
+  pricing: Pricing | undefined,
+  inputTokens: number,
+  outputTokens: number,
+): number | undefined {
+  if (!pricing) return undefined;
+  const cost =
+    (inputTokens / 1_000_000) * pricing.input +
+    (outputTokens / 1_000_000) * pricing.output;
+  return Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+}
+
 /** Estimate a session cost when the user configured token pricing. */
 export function estimateCost(
   config: Config,
   inputTokens: number,
   outputTokens: number,
 ): number | undefined {
-  if (!config.pricing) return undefined;
-  const cost =
-    (inputTokens / 1_000_000) * config.pricing.input +
-    (outputTokens / 1_000_000) * config.pricing.output;
-  return Number.isFinite(cost) && cost > 0 ? cost : undefined;
+  return estimateCostWithPricing(config.pricing, inputTokens, outputTokens);
 }
 
 /** True when the endpoint is OpenRouter, where `OPENROUTER_KEY` may supply the key. */

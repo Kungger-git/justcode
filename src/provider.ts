@@ -1,6 +1,6 @@
 import { ProviderError, formatDuration, isAbortError, providerErrorFromResponse } from "./errors.ts";
 import { isOpenRouter } from "./config.ts";
-import type { Config, ReasoningEffort } from "./config.ts";
+import type { Config, Pricing, ReasoningEffort } from "./config.ts";
 import type { ChatMessage, StreamResult, ToolCall, ToolSchema, Usage } from "./types.ts";
 
 export interface ProviderOptions {
@@ -12,6 +12,52 @@ export interface ProviderOptions {
   temperature: number;
   maxRetries: number;
   reasoningEffort?: ReasoningEffort | undefined;
+}
+
+export interface ModelListing {
+  id: string;
+  name?: string;
+  context?: number;
+  pricing?: Pricing;
+}
+
+function finitePrice(value: unknown): number | undefined {
+  const parsed =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim().length > 0
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+/**
+ * Normalise pricing from an OpenAI-compatible `/models` response.
+ *
+ * OpenRouter reports per-token prices as `pricing.prompt` and
+ * `pricing.completion`. Other endpoints may report per-million prices as
+ * `pricing.input` and `pricing.output`.
+ */
+export function parseModelPricing(raw: unknown): Pricing | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const pricing = raw as Record<string, unknown>;
+
+  const prompt = finitePrice(pricing.prompt);
+  const completion = finitePrice(pricing.completion);
+  if (prompt !== undefined || completion !== undefined) {
+    return {
+      input: (prompt ?? 0) * 1_000_000,
+      output: (completion ?? 0) * 1_000_000,
+    };
+  }
+
+  const input = finitePrice(pricing.input);
+  const output = finitePrice(pricing.output);
+  if (input !== undefined || output !== undefined) {
+    return { input: input ?? 0, output: output ?? 0 };
+  }
+
+  return undefined;
 }
 
 export interface StreamRequest {
@@ -328,7 +374,7 @@ export class Provider {
   }
 
   /** List models advertised by the endpoint. */
-  async listModels(signal?: AbortSignal): Promise<Array<{ id: string; name?: string; context?: number }>> {
+  async listModels(signal?: AbortSignal): Promise<ModelListing[]> {
     const url = `${this.options.baseUrl.replace(/\/+$/, "")}/models`;
     let response: Response;
     const headers: Record<string, string> = {
@@ -354,12 +400,32 @@ export class Provider {
       throw providerErrorFromResponse(response.status, text, response.headers.get("retry-after"));
     }
     const json = (await response.json()) as {
-      data?: Array<{ id?: string; name?: string; limit?: { context?: number } }>;
-    } | Array<{ id?: string; name?: string; limit?: { context?: number } }>;
+      data?: Array<{
+        id?: string;
+        name?: string;
+        limit?: { context?: number };
+        pricing?: unknown;
+      }>;
+    } | Array<{
+      id?: string;
+      name?: string;
+      limit?: { context?: number };
+      pricing?: unknown;
+    }>;
     const list = Array.isArray(json) ? json : json.data ?? [];
     return list
-      .filter((model): model is { id: string; name?: string; limit?: { context?: number } } => typeof model.id === "string")
-      .map((model) => ({ id: model.id, name: model.name, context: model.limit?.context }));
+      .filter((model): model is {
+        id: string;
+        name?: string;
+        limit?: { context?: number };
+        pricing?: unknown;
+      } => typeof model.id === "string")
+      .map((model) => ({
+        id: model.id,
+        name: model.name,
+        context: model.limit?.context,
+        pricing: parseModelPricing(model.pricing),
+      }));
   }
 
   /** One-shot non-streaming completion, used for compaction and titles. */  async complete(

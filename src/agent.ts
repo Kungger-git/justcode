@@ -1,9 +1,14 @@
-import type { Config } from "./config.ts";
+import { digestOutput, summarizeArgs } from "./audit.ts";
+import type { AuditSink } from "./audit.ts";
+import { isFileTool } from "./checkpoints.ts";
+import type { CheckpointSink } from "./checkpoints.ts";
+import { estimateCostWithPricing } from "./config.ts";
+import type { Config, Pricing } from "./config.ts";
 import { isAbortError } from "./errors.ts";
 import { PermissionManager } from "./permissions.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import type { Provider } from "./provider.ts";
-import type { Session } from "./session.ts";
+import type { Session, TurnUsage } from "./session.ts";
 import { findTool, toolSchemas } from "./tools/index.ts";
 import type { Tool } from "./tools/index.ts";
 import type { ChatMessage, ToolCall } from "./types.ts";
@@ -18,6 +23,7 @@ export interface AgentUI {
   onStatus?(text: string): void;
   onNotice?(text: string): void;
   onUsage?(): void;
+  onTurnUsage?(usage: TurnUsage): void;
   askPermission?(
     toolName: string,
     summary: string,
@@ -33,6 +39,9 @@ export interface AgentOptions {
   session: Session;
   config: Config;
   ui: AgentUI;
+  audit?: AuditSink;
+  checkpoints?: CheckpointSink;
+  pricing?: Pricing;
   maxIterations?: number;
 }
 
@@ -70,6 +79,9 @@ export class Agent {
   private session: Session;
   private config: Config;
   private ui: AgentUI;
+  private audit?: AuditSink;
+  private checkpoints?: CheckpointSink;
+  private pricing?: Pricing;
   private maxIterations: number;
 
   constructor(options: AgentOptions) {
@@ -79,6 +91,9 @@ export class Agent {
     this.session = options.session;
     this.config = options.config;
     this.ui = options.ui;
+    this.audit = options.audit;
+    this.checkpoints = options.checkpoints;
+    this.pricing = options.pricing;
     this.maxIterations = options.maxIterations ?? 50;
   }
 
@@ -95,10 +110,49 @@ export class Agent {
     this.config.model = model;
     this.session.model = model;
     this.provider.setModel(model);
+    this.pricing = undefined;
     this.session.save();
   }
 
+  setPricing(pricing: Pricing | undefined): void {
+    this.pricing = pricing;
+  }
+
   async run(input: string, signal?: AbortSignal): Promise<void> {
+    try {
+      this.checkpoints?.beginTurn(input);
+    } catch {
+      // Checkpoints are best-effort and must never block a turn.
+    }
+    const beforeInput = this.session.inputTokens;
+    const beforeOutput = this.session.outputTokens;
+    const started = Date.now();
+    try {
+      await this.runTurn(input, signal);
+    } finally {
+      const inputTokens = Math.max(0, this.session.inputTokens - beforeInput);
+      const outputTokens = Math.max(0, this.session.outputTokens - beforeOutput);
+      try {
+        const usage = this.session.recordTurn({
+          model: this.config.model,
+          inputTokens,
+          outputTokens,
+          cost: estimateCostWithPricing(this.pricing, inputTokens, outputTokens),
+          durationMs: Date.now() - started,
+        });
+        this.ui.onTurnUsage?.(usage);
+      } catch {
+        // Usage accounting must never break a turn.
+      }
+    }
+  }
+
+  private async runTurn(input: string, signal?: AbortSignal): Promise<void> {
+    this.auditEvent("prompt", {
+      model: this.config.model,
+      prompt: digestOutput(input),
+      preview: input.slice(0, 240),
+    });
     this.session.addMessage({ role: "user", content: input });
 
     const schemas = toolSchemas(this.tools);
@@ -183,6 +237,12 @@ export class Agent {
 
     if (!tool) {
       const available = this.tools.map((candidate) => candidate.name).join(", ");
+      this.auditEvent("tool_result", {
+        tool: name,
+        call_id: call.id,
+        is_error: true,
+        error: "unknown tool",
+      });
       this.appendToolResult(call.id, `Error: unknown tool "${name}". Available tools: ${available}.`);
       return;
     }
@@ -191,9 +251,16 @@ export class Agent {
     try {
       args = parseArguments(call.function.arguments);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.auditEvent("tool_result", {
+        tool: name,
+        call_id: call.id,
+        is_error: true,
+        error: message,
+      });
       this.appendToolResult(
         call.id,
-        `Error: ${error instanceof Error ? error.message : String(error)}. Re-issue the tool call with valid JSON.`,
+        `Error: ${message}. Re-issue the tool call with valid JSON.`,
       );
       return;
     }
@@ -201,10 +268,24 @@ export class Agent {
     const summary = tool.summarize?.(args) ?? "";
     const decision = this.permissions.decide(tool.name, tool.readOnly);
 
+    this.auditEvent("tool_decision", {
+      tool: tool.name,
+      call_id: call.id,
+      summary,
+      decision,
+      args: summarizeArgs(tool.name, args),
+    });
+
     if (decision === "deny") {
       const reason = this.permissions.isPlanMode()
         ? "the agent is in read-only plan mode"
         : `permission for "${tool.name}" is set to deny`;
+      this.auditEvent("tool_result", {
+        tool: tool.name,
+        call_id: call.id,
+        is_error: true,
+        blocked: reason,
+      });
       this.appendToolResult(call.id, `Error: ${tool.name} was blocked because ${reason}.`);
       this.ui.onToolStart?.(tool.name, summary, args);
       this.ui.onToolEnd?.(tool.name, `Blocked: ${reason}`, 0, true);
@@ -213,15 +294,43 @@ export class Agent {
 
     if (decision === "ask") {
       if (!this.ui.askPermission) {
+        this.auditEvent("permission_answer", {
+          tool: tool.name,
+          call_id: call.id,
+          answer: "deny",
+          reason: "no approval UI",
+        });
         this.appendToolResult(call.id, `Error: ${tool.name} needs approval, but no approval UI is available.`);
         return;
       }
       const answer = await this.ui.askPermission(tool.name, summary, args, signal);
+      this.auditEvent("permission_answer", {
+        tool: tool.name,
+        call_id: call.id,
+        answer,
+      });
       if (answer === "deny") {
+        this.auditEvent("tool_result", {
+          tool: tool.name,
+          call_id: call.id,
+          is_error: true,
+          denied: true,
+        });
         this.appendToolResult(call.id, `Error: the user denied permission to run ${tool.name}.`);
         return;
       }
       if (answer === "session") this.permissions.allowForSession(tool.name);
+    }
+
+    if (isFileTool(tool.name)) {
+      const target = args.path;
+      if (typeof target === "string") {
+        try {
+          this.checkpoints?.captureFile(target);
+        } catch {
+          // A missing snapshot only limits rewind coverage.
+        }
+      }
     }
 
     this.ui.onToolStart?.(tool.name, summary, args);
@@ -235,13 +344,38 @@ export class Agent {
         signal,
       });
     } catch (error) {
-      if (isAbortError(error)) throw error;
+      if (isAbortError(error)) {
+        this.auditEvent("tool_result", {
+          tool: tool.name,
+          call_id: call.id,
+          duration_ms: Date.now() - started,
+          is_error: true,
+          aborted: true,
+        });
+        throw error;
+      }
       isError = true;
       output = `Error: ${error instanceof Error ? error.message : String(error)}`;
     }
     const duration = Date.now() - started;
+    this.auditEvent("tool_result", {
+      tool: tool.name,
+      call_id: call.id,
+      duration_ms: duration,
+      is_error: isError,
+      output: digestOutput(output),
+      error: isError ? output.slice(0, 1000) : undefined,
+    });
     this.ui.onToolEnd?.(tool.name, output, duration, isError);
     this.appendToolResult(call.id, output);
+  }
+
+  private auditEvent(kind: string, data: Record<string, unknown>): void {
+    try {
+      this.audit?.event(kind, data);
+    } catch {
+      // Audit logging must never break a turn.
+    }
   }
 
   private appendToolResult(callId: string, content: string): void {

@@ -361,8 +361,10 @@ impl App {
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
+        let text = self.composer_text();
         self.theme = theme;
         self.composer = Self::make_composer(theme);
+        self.set_composer_text(&text);
         self.invalidate();
     }
 
@@ -536,9 +538,7 @@ impl App {
                 self.invalidate();
             }
             Event::Reasoning { text } => {
-                if !self.reasoning {
-                    return;
-                }
+                // Always keep reasoning; visibility is applied when rendering.
                 let was_open = self.reasoning_open;
                 self.reasoning_open = true;
                 self.assistant_open = false;
@@ -1019,6 +1019,8 @@ impl App {
     pub fn on_tick(&mut self) {
         if self.busy {
             self.spinner = self.spinner.wrapping_add(1);
+            // The transcript is cached; invalidate so the tool-card spinner moves.
+            self.invalidate();
         }
     }
 
@@ -1157,13 +1159,11 @@ impl App {
                 if argument.is_empty() {
                     self.open_models()
                 } else {
-                    self.next_request += 1;
-                    let id = format!("req_{}", self.next_request);
-                    Action::Command {
-                        id,
-                        name: "model.set".to_string(),
-                        args: json!({ "model": argument }),
-                    }
+                    self.new_request(
+                        RequestKind::Plain,
+                        "model.set",
+                        json!({ "model": argument }),
+                    )
                 }
             }
             "/sessions" | "/resume" => self.open_sessions(),
@@ -1197,24 +1197,20 @@ impl App {
             "/yolo" => {
                 let enabled = !self.yolo;
                 self.yolo = enabled;
-                self.next_request += 1;
-                let id = format!("req_{}", self.next_request);
-                Action::Command {
-                    id,
-                    name: "yolo.set".to_string(),
-                    args: json!({ "enabled": enabled }),
-                }
+                self.new_request(
+                    RequestKind::Plain,
+                    "yolo.set",
+                    json!({ "enabled": enabled }),
+                )
             }
             "/reasoning" => {
                 let enabled = !self.reasoning;
                 self.reasoning = enabled;
-                self.next_request += 1;
-                let id = format!("req_{}", self.next_request);
-                Action::Command {
-                    id,
-                    name: "reasoning.set".to_string(),
-                    args: json!({ "enabled": enabled }),
-                }
+                self.new_request(
+                    RequestKind::Plain,
+                    "reasoning.set",
+                    json!({ "enabled": enabled }),
+                )
             }
             "/think" | "/effort" => {
                 let level = argument.trim().to_ascii_lowercase();
@@ -1244,17 +1240,15 @@ impl App {
                     return Action::None;
                 }
                 self.reasoning_effort = if clear { None } else { Some(effort.clone()) };
-                self.next_request += 1;
-                let id = format!("req_{}", self.next_request);
-                Action::Command {
-                    id,
-                    name: "reasoning.effort".to_string(),
-                    args: if clear {
+                self.new_request(
+                    RequestKind::Plain,
+                    "reasoning.effort",
+                    if clear {
                         json!({ "effort": null })
                     } else {
                         json!({ "effort": effort })
                     },
-                }
+                )
             }
             "/cost" => self.new_request(RequestKind::Cost, "cost.get", json!({})),
             "/audit" => self.new_request(RequestKind::Audit, "audit.list", json!({ "limit": 50 })),
@@ -1363,13 +1357,17 @@ impl App {
             Mode::Plan => "plan",
             Mode::Build => "build",
         };
-        self.next_request += 1;
-        let id = format!("req_{}", self.next_request);
-        Action::Command {
-            id,
-            name: "mode.set".to_string(),
-            args: json!({ "mode": canonical }),
+        self.new_request(RequestKind::Plain, "mode.set", json!({ "mode": canonical }))
+    }
+
+    /** Insert a bracketed-paste block without submitting it. */
+    pub fn handle_paste(&mut self, text: &str) -> Action {
+        if self.modal.is_some() {
+            return Action::None;
         }
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.composer.insert_str(normalized);
+        Action::None
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Action {
@@ -1431,13 +1429,11 @@ impl App {
                 KeyCode::Char('y') => {
                     let enabled = !self.reasoning;
                     self.reasoning = enabled;
-                    self.next_request += 1;
-                    let id = format!("req_{}", self.next_request);
-                    return Action::Command {
-                        id,
-                        name: "reasoning.set".to_string(),
-                        args: json!({ "enabled": enabled }),
-                    };
+                    return self.new_request(
+                        RequestKind::Plain,
+                        "reasoning.set",
+                        json!({ "enabled": enabled }),
+                    );
                 }
                 KeyCode::Char('g') => {
                     return Action::ExternalEditor;
@@ -1574,7 +1570,7 @@ impl App {
         match modal {
             Some(Modal::Permission(permission)) => {
                 let answer = match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('o') | KeyCode::Enter => Some("once"),
+                    KeyCode::Char('y') | KeyCode::Char('o') => Some("once"),
                     KeyCode::Char('a') | KeyCode::Char('s') => Some("session"),
                     KeyCode::Char('n') | KeyCode::Char('d') | KeyCode::Esc => Some("deny"),
                     _ => None,
@@ -1625,13 +1621,7 @@ impl App {
                     };
                     let id = model.id.clone();
                     self.modal = None;
-                    self.next_request += 1;
-                    let request = format!("req_{}", self.next_request);
-                    Action::Command {
-                        id: request,
-                        name: "model.set".to_string(),
-                        args: json!({ "model": id }),
-                    }
+                    self.new_request(RequestKind::Plain, "model.set", json!({ "model": id }))
                 }
                 _ => Action::None,
             },
@@ -1663,13 +1653,7 @@ impl App {
                     self.entries.clear();
                     self.tools.clear();
                     self.invalidate();
-                    self.next_request += 1;
-                    let request = format!("req_{}", self.next_request);
-                    Action::Command {
-                        id: request,
-                        name: "session.load".to_string(),
-                        args: json!({ "id": id }),
-                    }
+                    self.new_request(RequestKind::Plain, "session.load", json!({ "id": id }))
                 }
                 _ => Action::None,
             },
@@ -1844,21 +1828,37 @@ fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
     Some(score - (candidate.len() / 20) as i32)
 }
 
+fn osc_notification(title: &str, body: &str) -> String {
+    format!("\x1b]9;{title}: {body}\x07")
+}
+
 /// Notify the desktop when a turn finishes while the terminal is unfocused.
 fn notify(title: &str, body: &str) {
-    if let Ok(mut child) = std::process::Command::new("notify-send")
-        .arg(title)
-        .arg(body)
-        .spawn()
+    #[cfg(windows)]
     {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        // Windows terminals have no notify-send. OSC 9 works in Windows Terminal
+        // and most modern consoles without touching the alternate screen.
+        let mut stdout = std::io::stdout();
+        let _ = write!(stdout, "{}", osc_notification(title, body));
+        let _ = stdout.flush();
         return;
     }
-    if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
-        let _ = write!(tty, "\x1b]9;{title}: {body}\x07");
-        let _ = tty.flush();
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(mut child) = std::process::Command::new("notify-send")
+            .arg(title)
+            .arg(body)
+            .spawn()
+        {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return;
+        }
+        let mut stdout = std::io::stdout();
+        let _ = write!(stdout, "{}", osc_notification(title, body));
+        let _ = stdout.flush();
     }
 }
 
@@ -2438,5 +2438,110 @@ mod tests {
             other => panic!("expected a files request, got {other:?}"),
         }
         assert!(app.files_loading);
+    }
+
+    #[test]
+    fn cycling_the_theme_keeps_the_composer_text() {
+        let mut app = app();
+        app.set_composer_text("keep this\nand this");
+        app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+        assert_eq!(app.composer_text(), "keep this\nand this");
+        assert_eq!(app.theme.name, "justcode");
+    }
+
+    #[test]
+    fn permission_enter_does_not_approve() {
+        let mut app = app();
+        app.on_event(Event::PermissionRequest {
+            id: "perm_1".to_string(),
+            tool: "write".to_string(),
+            summary: "notes.txt".to_string(),
+            args: json!({ "path": "notes.txt" }),
+            preview: None,
+        });
+        let action = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(action, Action::None));
+        assert!(app.pending_permission.is_some());
+        assert!(matches!(app.modal, Some(Modal::Permission(_))));
+    }
+
+    #[test]
+    fn bracketed_paste_adds_multiline_text_without_submitting() {
+        let mut app = app();
+        let action = app.handle_paste("first line\nsecond line");
+        assert!(matches!(action, Action::None));
+        assert_eq!(app.composer_text(), "first line\nsecond line");
+        assert!(!app.busy);
+    }
+
+    #[test]
+    fn key_release_events_are_ignored() {
+        let mut app = app();
+        let mut event = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        event.kind = KeyEventKind::Release;
+        let action = app.handle_key(event);
+        assert!(matches!(action, Action::None));
+        assert!(app.composer_is_empty());
+    }
+
+    #[test]
+    fn spinner_ticks_refresh_the_cached_transcript() {
+        let mut app = app();
+        app.busy = true;
+        app.cache_dirty = false;
+        app.on_tick();
+        assert_eq!(app.spinner, 1);
+        assert!(app.cache_dirty);
+    }
+
+    #[test]
+    fn hidden_reasoning_is_kept_for_when_it_is_enabled() {
+        let mut app = app();
+        app.reasoning = false;
+        app.on_event(Event::Reasoning {
+            text: "hidden thought".to_string(),
+        });
+        assert!(
+            app.entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::Reasoning(text) if text == "hidden thought"))
+        );
+
+        app.reasoning = true;
+        app.invalidate();
+        let lines = crate::ui::build_transcript_for_test(&app, 80);
+        let rendered = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("hidden thought"));
+    }
+
+    #[test]
+    fn command_requests_are_registered_for_their_responses() {
+        let mut app = app();
+        app.mode = Mode::Plan;
+        let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        let Action::Command { id, .. } = action else {
+            panic!("expected a command action");
+        };
+        assert!(app.pending_requests.contains_key(&id));
+
+        app.on_event(Event::Response {
+            id,
+            ok: false,
+            value: None,
+            error: Some("nope".to_string()),
+        });
+        assert!(app.pending_requests.is_empty());
+    }
+
+    #[test]
+    fn notifications_use_the_osc_9_escape() {
+        assert_eq!(
+            osc_notification("justcode", "turn finished"),
+            "\u{1b}]9;justcode: turn finished\u{7}"
+        );
     }
 }

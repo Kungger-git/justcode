@@ -54,6 +54,7 @@ export const todoTool: Tool = {
     "Maintain a short task list for multi-step work. Actions: add (text), start (id), done (id), " +
     "remove (id), list, clear. Keep it to a handful of concrete steps and update it as you go.",
   readOnly: false,
+  planSafe: true,
   parameters: {
     type: "object",
     properties: {

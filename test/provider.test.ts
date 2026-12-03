@@ -88,6 +88,177 @@ test("provider sends a bearer token when a key is configured", async () => {
   }
 });
 
+test("streaming requests ask for usage and models expose context_length", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      if (request.method === "GET") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            data: [{ id: "test-model", context_length: 123456 }],
+          }),
+        );
+        return;
+      }
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "ok" }, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      response.write("data: [DONE]\n\n");
+      response.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "test-model",
+    maxTokens: 64,
+    temperature: 0,
+    maxRetries: 0,
+    idleTimeoutMs: 1000,
+  });
+  try {
+    const result = await provider.stream({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal(result.content, "ok");
+    assert.deepEqual(bodies[0].stream_options, { include_usage: true });
+    const models = await provider.listModels();
+    assert.equal(models[0].context, 123456);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("the SSE parser accepts CRLF event separators", async () => {
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      const event = `data: ${JSON.stringify({
+        choices: [{ delta: { content: "crlf" }, finish_reason: "stop" }],
+      })}\r\n\r\n`;
+      const done = "data: [DONE]\r\n\r\n";
+      response.write(event.slice(0, 20));
+      response.write(event.slice(20));
+      response.end(done);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "test-model",
+    maxTokens: 64,
+    temperature: 0,
+    maxRetries: 0,
+    idleTimeoutMs: 1000,
+  });
+  try {
+    const result = await provider.stream({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal(result.content, "crlf");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("mid-stream error chunks are retried when nothing was emitted", async () => {
+  let requests = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      requests++;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (requests === 1) {
+        response.end(
+          `data: ${JSON.stringify({ error: { message: "upstream failed" } })}\n\n`,
+        );
+        return;
+      }
+      response.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "recovered" }, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const notices: string[] = [];
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "test-model",
+    maxTokens: 64,
+    temperature: 0,
+    maxRetries: 1,
+    idleTimeoutMs: 1000,
+    onNotice: (text) => notices.push(text),
+  });
+  const stderr = process.stderr.write;
+  let stderrWrites = 0;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderrWrites++;
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const result = await provider.stream({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal(result.content, "recovered");
+    assert.equal(requests, 2);
+    assert.equal(stderrWrites, 0);
+    assert.ok(notices.some((notice) => /retrying/i.test(notice)));
+  } finally {
+    process.stderr.write = stderr;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("an idle stream times out and is retried instead of cancelled", async () => {
+  let requests = 0;
+  const stalled: Array<import("node:http").ServerResponse> = [];
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      requests++;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (requests === 1) {
+        stalled.push(response);
+        return;
+      }
+      response.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "after idle" }, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "test-model",
+    maxTokens: 64,
+    temperature: 0,
+    maxRetries: 1,
+    idleTimeoutMs: 50,
+    onNotice: () => {},
+  });
+  try {
+    const result = await provider.stream({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal(result.content, "after idle");
+    assert.equal(requests, 2);
+  } finally {
+    for (const response of stalled) response.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("provider sends reasoning_effort when configured and can change it", async () => {
   const server = await captureServer();
   try {

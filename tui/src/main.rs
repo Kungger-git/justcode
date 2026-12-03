@@ -14,8 +14,8 @@ use crate::theme::Theme;
 use anyhow::{Context, Result};
 use clap::Parser;
 use crossterm::event::{
-    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
-    Event as TermEvent, EventStream, MouseEventKind,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event as TermEvent, EventStream, MouseEventKind,
 };
 use crossterm::execute;
 use futures_util::StreamExt;
@@ -131,7 +131,12 @@ async fn main() -> Result<()> {
     }
 
     let mut terminal = ratatui::init();
-    if let Err(error) = execute!(io::stdout(), EnableMouseCapture, EnableFocusChange) {
+    if let Err(error) = execute!(
+        io::stdout(),
+        EnableMouseCapture,
+        EnableFocusChange,
+        EnableBracketedPaste
+    ) {
         ratatui::restore();
         return Err(error.into());
     }
@@ -139,11 +144,20 @@ async fn main() -> Result<()> {
 
     let result = run(&mut terminal, &mut app, &mut backend).await;
 
-    let _ = execute!(io::stdout(), DisableFocusChange, DisableMouseCapture);
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        DisableFocusChange,
+        DisableMouseCapture
+    );
     ratatui::restore();
     backend.close().await;
 
     result
+}
+
+fn default_editor() -> &'static str {
+    if cfg!(windows) { "notepad" } else { "vi" }
 }
 
 fn install_panic_hook() {
@@ -152,6 +166,7 @@ fn install_panic_hook() {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = execute!(
             io::stdout(),
+            DisableBracketedPaste,
             DisableFocusChange,
             DisableMouseCapture,
             crossterm::terminal::LeaveAlternateScreen
@@ -173,6 +188,12 @@ async fn run(terminal: &mut DefaultTerminal, app: &mut App, backend: &mut Backen
                 match maybe {
                     Some(Ok(TermEvent::Key(key))) => {
                         let action = app.handle_key(key);
+                        if apply(action, app, backend, terminal).await? {
+                            break;
+                        }
+                    }
+                    Some(Ok(TermEvent::Paste(text))) => {
+                        let action = app.handle_paste(&text);
                         if apply(action, app, backend, terminal).await? {
                             break;
                         }
@@ -279,19 +300,29 @@ fn edit_prompt(app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
 
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".to_string());
+        .unwrap_or_else(|_| default_editor().to_string());
     let mut parts = editor.split_whitespace();
     let program = parts.next().unwrap_or("vi");
     let args: Vec<&str> = parts.collect();
 
     ratatui::restore();
-    let _ = execute!(io::stdout(), DisableFocusChange, DisableMouseCapture);
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        DisableFocusChange,
+        DisableMouseCapture
+    );
     let status = std::process::Command::new(program)
         .args(&args)
         .arg(&path)
         .status();
     *terminal = ratatui::init();
-    let _ = execute!(io::stdout(), EnableMouseCapture, EnableFocusChange);
+    let _ = execute!(
+        io::stdout(),
+        EnableMouseCapture,
+        EnableFocusChange,
+        EnableBracketedPaste
+    );
 
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let _ = std::fs::remove_file(&path);
@@ -306,4 +337,18 @@ fn edit_prompt(app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
     app.set_composer_text(text.trim_end_matches('\n'));
     app.invalidate();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_default_matches_the_platform() {
+        if cfg!(windows) {
+            assert_eq!(default_editor(), "notepad");
+        } else {
+            assert_eq!(default_editor(), "vi");
+        }
+    }
 }

@@ -28,6 +28,7 @@ import { expandMentions, listFiles } from "./mentions.ts";
 import { PermissionManager } from "./permissions.ts";
 import { PricingResolver } from "./pricing.ts";
 import { createProvider } from "./provider.ts";
+import type { ModelListing } from "./provider.ts";
 import { Session } from "./session.ts";
 import type { TurnUsage } from "./session.ts";
 import { bashTool } from "./tools/bash.ts";
@@ -348,11 +349,12 @@ applyOpenRouterKey(config, { cwd });
 
 const provider = createProvider(config);
 const pricingResolver = new PricingResolver(config, provider);
-void pricingResolver.load();
 
 const tools: Tool[] = createTools();
 const permissions = new PermissionManager(config, args.plan);
 const ui = new RpcUI(cwd, config);
+provider.setNoticeHandler((text) => ui.onNotice(text));
+void pricingResolver.load();
 
 let session: Session;
 try {
@@ -568,6 +570,17 @@ async function runPrompt(text: string): Promise<void> {
   }
 }
 
+function applyModelContext(models: ModelListing[]): void {
+  const active = models.find((model) => model.id === config.model);
+  if (
+    active?.context !== undefined &&
+    Number.isFinite(active.context) &&
+    active.context > 0
+  ) {
+    config.contextWindow = Math.floor(active.context);
+  }
+}
+
 let checking = false;
 
 async function checkConnection(): Promise<void> {
@@ -577,6 +590,7 @@ async function checkConnection(): Promise<void> {
   try {
     const models = await provider.listModels();
     pricingResolver.setModels(models);
+    applyModelContext(models);
     agent.setPricing(pricingResolver.cached(config.model));
     emit({ type: "connection", state: "online", models: models.length });
     emitUsage();
@@ -605,14 +619,32 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
   const fail = (error: unknown) =>
     emit({ type: "response", id, ok: false, error: messageOf(error) });
 
+  const blockedDuringTurn = new Set([
+    "session.load",
+    "session.clear",
+    "session.compact",
+    "model.set",
+    "init",
+  ]);
+
   try {
+    if (running && blockedDuringTurn.has(name)) {
+      const text = "Wait for the current request to finish.";
+      emit({ type: "notice", text });
+      throw new Error(text);
+    }
     switch (name) {
       case "model.set": {
         const model = stringArg(commandArgs, "model").trim();
         if (!model) throw new Error("model is required.");
         agent.setModel(model);
         agent.setPricing(pricingResolver.cached(config.model));
-        void pricingResolver.load().then(() => {
+        void pricingResolver.load().then(async () => {
+          try {
+            applyModelContext(await provider.listModels());
+          } catch {
+            // Context length is optional; keep the configured value.
+          }
           agent.setPricing(pricingResolver.cached(config.model));
           emitUsage();
         });
@@ -855,7 +887,7 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
             name: tool.name,
             description: tool.description,
             readOnly: tool.readOnly,
-            mode: permissions.decide(tool.name, tool.readOnly),
+            mode: permissions.decide(tool.name, tool.readOnly, tool.planSafe === true),
           })),
         );
         break;

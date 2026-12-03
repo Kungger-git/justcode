@@ -68,6 +68,37 @@ test("records per-turn usage and clears it on reset", () => {
   assert.deepEqual(session.recentTurns(10), []);
 });
 
+test("loading a session fills cancelled results for unmatched tool calls", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-cancel-"));
+  const session = Session.create(cwd, "test-model");
+  session.addMessage({ role: "user", content: "do two things" });
+  session.addMessage({
+    role: "assistant",
+    content: "",
+    tool_calls: [
+      {
+        id: "call_1",
+        type: "function",
+        function: { name: "read", arguments: '{"path":"a.txt"}' },
+      },
+      {
+        id: "call_2",
+        type: "function",
+        function: { name: "read", arguments: '{"path":"b.txt"}' },
+      },
+    ],
+  });
+  session.addMessage({ role: "tool", content: "a", tool_call_id: "call_1" });
+  session.save();
+
+  const loaded = Session.load(session.id);
+  const results = loaded.messages.filter(
+    (message) => message.role === "tool" && message.tool_call_id === "call_2",
+  );
+  assert.equal(results.length, 1);
+  assert.match(results[0].content ?? "", /cancelled/i);
+});
+
 test("compaction summarizes older messages and keeps recent ones", async () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "justcode-compact-"));
   const server = await startMockServer([{ content: "The user asked to fix tests; a.ts was edited." }]);

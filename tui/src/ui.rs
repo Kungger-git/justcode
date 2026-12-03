@@ -249,6 +249,9 @@ fn build_transcript(app: &App, width: u16) -> Vec<Line<'static>> {
                 lines.push(Line::from(""));
             }
             Entry::Reasoning(text) => {
+                if !app.reasoning {
+                    continue;
+                }
                 push_prefixed(
                     &mut lines,
                     "· ",
@@ -342,12 +345,18 @@ fn push_tool(lines: &mut Vec<Line<'static>>, card: &ToolCard, app: &App, theme: 
 
     if let Some(output) = &card.output {
         let limit = if card.expanded { 160 } else { 8 };
+        let diff_output = matches!(card.name.as_str(), "edit" | "multiedit");
         let mut rendered = 0usize;
         for raw in output.lines() {
             if rendered >= limit {
                 break;
             }
-            if let Some(style) = diff_style(raw, theme) {
+            let style = if diff_output {
+                diff_style(raw, theme)
+            } else {
+                None
+            };
+            if let Some(style) = style {
                 let text = replace_tabs(raw);
                 lines.push(Line::from(vec![
                     Span::styled("  │ ", Style::default().fg(theme.border)),
@@ -791,9 +800,14 @@ fn draw_permission(frame: &mut Frame, app: &App, permission: crate::app::Permiss
             String::from("(no preview available)")
         }
     });
+    let diff_preview = matches!(permission.tool.as_str(), "edit" | "multiedit" | "write");
     let mut lines: Vec<Line<'static>> = Vec::new();
     for raw in preview.lines().take(400) {
-        let style = diff_style(raw, theme).unwrap_or(Style::default().fg(theme.fg));
+        let style = if diff_preview {
+            diff_style(raw, theme).unwrap_or(Style::default().fg(theme.fg))
+        } else {
+            Style::default().fg(theme.fg)
+        };
         lines.push(Line::from(Span::styled(replace_tabs(raw), style)));
     }
     frame.render_widget(Paragraph::new(lines).style(theme.text()), preview_inner);
@@ -894,6 +908,14 @@ fn draw_models(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
 }
 
+fn window_start(index: usize, visible: usize) -> usize {
+    if visible == 0 || index < visible {
+        0
+    } else {
+        index + 1 - visible
+    }
+}
+
 fn draw_sessions(frame: &mut Frame, app: &App) {
     let theme = app.theme;
     let area = modal_area(frame, 84, 24);
@@ -913,12 +935,9 @@ fn draw_sessions(frame: &mut Frame, app: &App) {
         return;
     }
 
-    let height = inner.height as usize;
-    let start = if app.session_index >= height {
-        app.session_index + 1 - height
-    } else {
-        0
-    };
+    // Each session occupies a title row plus a details row.
+    let height = (inner.height as usize / 2).max(1);
+    let start = window_start(app.session_index, height);
     let mut lines: Vec<Line<'static>> = Vec::new();
     for (index, session) in app.sessions.iter().enumerate().skip(start).take(height) {
         let selected = index == app.session_index;
@@ -1015,8 +1034,10 @@ fn draw_palette(frame: &mut Frame, app: &App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let height = inner.height as usize;
+    let start = window_start(app.palette_index, height);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, item) in commands.iter().enumerate() {
+    for (index, item) in commands.iter().enumerate().skip(start).take(height) {
         let selected = index == app.palette_index;
         let style = if selected {
             Style::default().fg(theme.bg).bg(theme.accent)
@@ -1188,4 +1209,76 @@ fn short_endpoint(endpoint: &str) -> String {
         .trim_start_matches("http://")
         .trim_end_matches('/')
         .to_string()
+}
+
+#[cfg(test)]
+pub(crate) fn build_transcript_for_test(app: &App, width: u16) -> Vec<Line<'static>> {
+    build_transcript(app, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{App, Entry, ToolCard};
+
+    fn line_with<'a>(lines: &'a [Line<'static>], needle: &str) -> &'a Line<'static> {
+        lines
+            .iter()
+            .find(|line| line.to_string().contains(needle))
+            .unwrap_or_else(|| panic!("no line containing {needle:?}"))
+    }
+
+    #[test]
+    fn window_start_scrolls_to_keep_the_selection_visible() {
+        assert_eq!(window_start(0, 5), 0);
+        assert_eq!(window_start(4, 5), 0);
+        assert_eq!(window_start(5, 5), 1);
+        assert_eq!(window_start(12, 5), 8);
+    }
+
+    #[test]
+    fn bash_output_is_not_treated_as_a_diff() {
+        let mut app = App::new(crate::theme::Theme::MONO);
+        app.entries.push(Entry::Tool(ToolCard {
+            name: "bash".to_string(),
+            summary: "cat file".to_string(),
+            output: Some("+ ordinary\n- ordinary".to_string()),
+            duration_ms: 1,
+            is_error: false,
+            expanded: true,
+        }));
+        let lines = build_transcript(&app, 80);
+        let plus = line_with(&lines, "+ ordinary");
+        let color = plus.spans.last().and_then(|span| span.style.fg);
+        assert_ne!(color, Some(app.theme.success));
+        assert_ne!(color, Some(app.theme.error));
+    }
+
+    #[test]
+    fn edit_output_keeps_diff_colours() {
+        let mut app = App::new(crate::theme::Theme::MONO);
+        app.entries.push(Entry::Tool(ToolCard {
+            name: "edit".to_string(),
+            summary: "file.rs".to_string(),
+            output: Some("+ added\n- removed".to_string()),
+            duration_ms: 1,
+            is_error: false,
+            expanded: true,
+        }));
+        let lines = build_transcript(&app, 80);
+        assert_eq!(
+            line_with(&lines, "+ added")
+                .spans
+                .last()
+                .and_then(|span| span.style.fg),
+            Some(app.theme.success)
+        );
+        assert_eq!(
+            line_with(&lines, "- removed")
+                .spans
+                .last()
+                .and_then(|span| span.style.fg),
+            Some(app.theme.error)
+        );
+    }
 }

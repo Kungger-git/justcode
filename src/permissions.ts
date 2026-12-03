@@ -46,8 +46,8 @@ export class PermissionManager {
     return false;
   }
 
-  decide(toolName: string, readOnly: boolean): Decision {
-    if (this.planMode && !readOnly) return "deny";
+  decide(toolName: string, readOnly: boolean, planSafe = false): Decision {
+    if (this.planMode && !readOnly && !planSafe) return "deny";
     if (this.sessionAllowed.has(toolName)) return "allow";
     if (this.config.yolo) return "allow";
     return this.config.permissions[toolName] ?? "ask";

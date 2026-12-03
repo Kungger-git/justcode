@@ -1,41 +1,10 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { accessSync, constants } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findTui } from "./tui-path.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-function executable(file) {
-  try {
-    accessSync(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function findTui() {
-  const candidates = [
-    process.env.JUSTCODE_TUI,
-    path.join(root, "target", "release", "justcode-tui"),
-    path.join(root, "target", "debug", "justcode-tui"),
-    path.join(root, "tui", "target", "release", "justcode-tui"),
-    path.join(root, "tui", "target", "debug", "justcode-tui"),
-  ].filter(Boolean);
-
-  for (const candidate of candidates) {
-    if (executable(candidate)) return candidate;
-  }
-
-  for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!directory) continue;
-    const candidate = path.join(directory, "justcode-tui");
-    if (executable(candidate)) return candidate;
-  }
-
-  return undefined;
-}
 
 const argv = process.argv.slice(2);
 const cliIndex = argv.indexOf("--cli");
@@ -45,7 +14,7 @@ if (cliIndex !== -1) {
   process.argv = [process.argv[0], path.join(root, "src", "cli.ts"), ...argv];
   await import(path.join(root, "src", "cli.ts"));
 } else {
-  const binary = findTui();
+  const binary = findTui({ root });
   if (!binary) {
     console.error("justcode: the Rust TUI has not been built yet.");
     console.error("");

@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { numberArg, stringArg } from "./types.ts";
 import type { Tool } from "./types.ts";
 
@@ -6,6 +8,133 @@ const MAX_CAPTURE = 512 * 1024;
 const MAX_OUTPUT = 48 * 1024;
 const DEFAULT_TIMEOUT = 120_000;
 const MAX_TIMEOUT = 600_000;
+
+export interface ShellSpec {
+  command: string;
+  args: string[];
+  powershell: boolean;
+}
+
+function executableCandidates(
+  command: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): string[] {
+  if (path.isAbsolute(command) || command.includes(path.sep)) return [command];
+  if (platform === "win32" && command.includes("/")) return [command];
+
+  const directories = (env.PATH ?? env.Path ?? "")
+    .split(path.delimiter)
+    .filter((directory) => directory.length > 0);
+  if (platform !== "win32") {
+    return directories.map((directory) => path.join(directory, command));
+  }
+
+  const extensions = (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+    .split(";")
+    .filter((extension) => extension.length > 0);
+  return directories.flatMap((directory) => {
+    const lower = command.toLowerCase();
+    return extensions.map((extension) =>
+      path.join(
+        directory,
+        lower.endsWith(extension.toLowerCase()) ? command : command + extension,
+      ),
+    );
+  });
+}
+
+function shellExists(
+  command: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  return executableCandidates(command, platform, env).some((candidate) =>
+    existsSync(candidate),
+  );
+}
+
+/**
+ * Pick a shell in a predictable order: $SHELL, bash, then PowerShell on
+ * Windows (or /bin/sh elsewhere). Tests can inject `exists`.
+ */
+export function selectShell(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (candidate: string) => boolean = (candidate) =>
+    shellExists(candidate, platform, env),
+): ShellSpec {
+  const candidates: string[] = [];
+  const configured = env.SHELL?.trim();
+  if (configured) candidates.push(configured);
+  candidates.push("bash");
+  if (platform === "win32") candidates.push("powershell");
+  else candidates.push("/bin/sh");
+
+  for (const candidate of candidates) {
+    if (!exists(candidate)) continue;
+    const name = path.basename(candidate).toLowerCase();
+    if (
+      name === "powershell" ||
+      name === "powershell.exe" ||
+      name === "pwsh" ||
+      name === "pwsh.exe"
+    ) {
+      return {
+        command: candidate,
+        args: ["-NoProfile", "-Command"],
+        powershell: true,
+      };
+    }
+    return { command: candidate, args: ["-c"], powershell: false };
+  }
+
+  return platform === "win32"
+    ? { command: "powershell", args: ["-NoProfile", "-Command"], powershell: true }
+    : { command: "/bin/sh", args: ["-c"], powershell: false };
+}
+
+/** Keep the beginning and end of oversized command output. */
+export function truncateMiddle(text: string, limit = MAX_OUTPUT): string {
+  if (text.length <= limit) return text;
+  const marker = `\n… output truncated (${text.length} characters) …\n`;
+  if (limit <= marker.length) return text.slice(0, limit);
+  const room = limit - marker.length;
+  const head = Math.ceil(room / 2);
+  const tail = Math.floor(room / 2);
+  return `${text.slice(0, head)}${marker}${text.slice(-tail)}`;
+}
+
+class Capture {
+  private head = "";
+  private tail = "";
+  private total = 0;
+  private readonly limit: number;
+
+  constructor(limit = MAX_CAPTURE) {
+    this.limit = limit;
+  }
+
+  append(chunk: string): void {
+    this.total += chunk.length;
+    const half = Math.floor(this.limit / 2);
+    if (this.head.length < half) {
+      const room = half - this.head.length;
+      this.head += chunk.slice(0, room);
+      chunk = chunk.slice(room);
+    }
+    if (chunk.length === 0) return;
+    this.tail += chunk;
+    if (this.tail.length > half) this.tail = this.tail.slice(-half);
+  }
+
+  toString(): string {
+    if (this.total <= this.head.length + this.tail.length) {
+      return `${this.head}${this.tail}`;
+    }
+    return `${this.head}\n… output truncated …\n${this.tail}`;
+  }
+}
 
 function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
@@ -33,40 +162,58 @@ export const bashTool: Tool = {
     return description || String(args.command ?? "");
   },
   async execute(args, ctx) {
+    if (ctx.signal?.aborted) {
+      throw new DOMException("Command aborted", "AbortError");
+    }
+
     const command = stringArg(args, "command");
     const timeout = Math.min(MAX_TIMEOUT, Math.max(1000, Math.floor(numberArg(args, "timeout", DEFAULT_TIMEOUT))));
+    const shell = selectShell();
 
     return await new Promise<string>((resolve, reject) => {
-      const child = spawn(process.env.SHELL || "/bin/sh", ["-c", command], {
+      const child = spawn(shell.command, [...shell.args, command], {
         cwd: ctx.cwd,
         env: process.env,
-        detached: true,
+        detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       });
 
-      let stdout = "";
-      let stderr = "";
-      let truncated = false;
+      const stdout = new Capture();
+      const stderr = new Capture();
       let timedOut = false;
       let aborted = false;
 
-      const append = (target: "out" | "err", chunk: string) => {
-        if (target === "out") {
-          if (stdout.length < MAX_CAPTURE) stdout += chunk;
-          else truncated = true;
-        } else {
-          if (stderr.length < MAX_CAPTURE) stderr += chunk;
-          else truncated = true;
-        }
-      };
-
       child.stdout?.setEncoding("utf8");
       child.stderr?.setEncoding("utf8");
-      child.stdout?.on("data", (chunk: string) => append("out", chunk));
-      child.stderr?.on("data", (chunk: string) => append("err", chunk));
+      child.stdout?.on("data", (chunk: string) => stdout.append(chunk));
+      child.stderr?.on("data", (chunk: string) => stderr.append(chunk));
 
       const killGroup = () => {
         if (child.pid === undefined) return;
+        if (process.platform === "win32") {
+          try {
+            const killer = spawn(
+              "taskkill",
+              ["/PID", String(child.pid), "/T", "/F"],
+              { stdio: "ignore", windowsHide: true },
+            );
+            killer.on("error", () => {
+              try {
+                child.kill();
+              } catch {
+                // Already gone.
+              }
+            });
+          } catch {
+            try {
+              child.kill();
+            } catch {
+              // Already gone.
+            }
+          }
+          return;
+        }
         try {
           process.kill(-child.pid, "SIGKILL");
         } catch {
@@ -109,18 +256,13 @@ export const bashTool: Tool = {
         const sections: string[] = [];
         sections.push(`exit code: ${code ?? "unknown"}${signal ? ` (signal ${signal})` : ""}`);
         if (timedOut) sections.push(`timed out after ${timeout}ms`);
-        const out = stripAnsi(stdout).trimEnd();
-        const err = stripAnsi(stderr).trimEnd();
+        const out = stripAnsi(stdout.toString()).trimEnd();
+        const err = stripAnsi(stderr.toString()).trimEnd();
         if (out.length > 0) sections.push(out);
         if (err.length > 0) sections.push(`[stderr]\n${err}`);
         if (out.length === 0 && err.length === 0) sections.push("(no output)");
-        if (truncated) sections.push("[output truncated]");
 
-        let output = sections.join("\n");
-        if (output.length > MAX_OUTPUT) {
-          output = `${output.slice(0, MAX_OUTPUT)}\n… output truncated at ${MAX_OUTPUT} characters.`;
-        }
-        resolve(output);
+        resolve(truncateMiddle(sections.join("\n")));
       });
     });
   },

@@ -802,7 +802,16 @@ async function main(): Promise<void> {
         if (value) {
           agent.setModel(value);
           agent.setPricing(pricingResolver.cached(config.model));
-          void pricingResolver.load().then(() => {
+          void pricingResolver.load().then(async () => {
+            try {
+              const models = await provider.listModels();
+              const active = models.find((model) => model.id === config.model);
+              if (active?.context && active.context > 0) {
+                config.contextWindow = Math.floor(active.context);
+              }
+            } catch {
+              // Context length is optional; keep the configured value.
+            }
             agent.setPricing(pricingResolver.cached(config.model));
           });
           success(`Model set to ${value}.`);
@@ -816,6 +825,10 @@ async function main(): Promise<void> {
         try {
           const models = await provider.listModels();
           pricingResolver.setModels(models);
+          const active = models.find((model) => model.id === config.model);
+          if (active?.context && active.context > 0) {
+            config.contextWindow = Math.floor(active.context);
+          }
           ui.onStatus("");
           const format = (model: { id: string; name?: string; context?: number }) =>
             `  ${model.id === config.model ? style.green("*") : " "} ${style.bold(model.id)}` +
@@ -1033,7 +1046,7 @@ async function main(): Promise<void> {
         for (const tool of tools) {
           const mode = config.yolo
             ? "allow"
-            : permissions.decide(tool.name, tool.readOnly);
+            : permissions.decide(tool.name, tool.readOnly, tool.planSafe === true);
           process.stdout.write(
             `  ${style.bold(tool.name.padEnd(10))} ${style.dim(mode.padEnd(6))} ${style.gray(tool.description.split(".")[0])}\n`,
           );

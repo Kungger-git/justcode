@@ -170,6 +170,10 @@ export class Agent {
         }
       }
 
+      // A previous cancel may have left tool calls without results. Repair the
+      // history before every request so providers do not reject it.
+      this.session.fillCancelledToolCalls();
+
       const messages: ChatMessage[] = [
         { role: "system", content: this.systemPrompt },
         ...this.session.messages,
@@ -221,8 +225,18 @@ export class Agent {
         return;
       }
 
-      for (const call of result.toolCalls) {
-        await this.executeToolCall(call, signal);
+      try {
+        for (const call of result.toolCalls) {
+          if (signal?.aborted) {
+            this.appendToolResult(call.id, "Error: cancelled before the tool ran.");
+            continue;
+          }
+          await this.executeToolCall(call, signal);
+        }
+      } finally {
+        if (signal?.aborted) {
+          this.session.fillCancelledToolCalls();
+        }
       }
     }
 
@@ -232,6 +246,11 @@ export class Agent {
   }
 
   private async executeToolCall(call: ToolCall, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      this.appendToolResult(call.id, "Error: cancelled before the tool ran.");
+      return;
+    }
+
     const name = call.function.name;
     const tool = findTool(this.tools, name);
 
@@ -266,7 +285,7 @@ export class Agent {
     }
 
     const summary = tool.summarize?.(args) ?? "";
-    const decision = this.permissions.decide(tool.name, tool.readOnly);
+    const decision = this.permissions.decide(tool.name, tool.readOnly, tool.planSafe === true);
 
     this.auditEvent("tool_decision", {
       tool: tool.name,
@@ -352,6 +371,7 @@ export class Agent {
           is_error: true,
           aborted: true,
         });
+        this.appendToolResult(call.id, "Error: cancelled before the tool finished.");
         throw error;
       }
       isError = true;

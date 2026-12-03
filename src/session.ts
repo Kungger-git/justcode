@@ -265,7 +265,7 @@ export class Session {
     } catch {
       messages = [];
     }
-    return new Session({
+    const session = new Session({
       id: row.id,
       title: row.title,
       cwd: row.cwd,
@@ -276,6 +276,8 @@ export class Session {
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,
     });
+    session.fillCancelledToolCalls();
+    return session;
   }
 
   save(): void {
@@ -318,6 +320,66 @@ export class Session {
     if (!usage) return;
     this.inputTokens += usage.prompt_tokens ?? 0;
     this.outputTokens += usage.completion_tokens ?? 0;
+  }
+
+  /**
+   * Give every assistant tool call a matching tool result.
+   *
+   * A cancel can land between the assistant message and its tool results.
+   * Providers reject the next request when a call id has no result, so repair
+   * the history before sending it and whenever a saved session is loaded.
+   */
+  fillCancelledToolCalls(): number {
+    const answered = new Set<string>();
+    for (const message of this.messages) {
+      if (message.role === "tool" && message.tool_call_id) {
+        answered.add(message.tool_call_id);
+      }
+    }
+
+    const repaired: ChatMessage[] = [];
+    let added = 0;
+    for (let index = 0; index < this.messages.length; index++) {
+      const message = this.messages[index];
+      if (message.role !== "assistant" || !message.tool_calls?.length) {
+        repaired.push(message);
+        continue;
+      }
+
+      repaired.push(message);
+      const calls = message.tool_calls;
+      const callIds = new Set(calls.map((call) => call.id));
+      const seen = new Set<string>();
+
+      let next = index + 1;
+      while (next < this.messages.length && this.messages[next].role === "tool") {
+        const result = this.messages[next];
+        if (result.tool_call_id && callIds.has(result.tool_call_id)) {
+          seen.add(result.tool_call_id);
+        }
+        repaired.push(result);
+        next++;
+      }
+
+      for (const call of calls) {
+        if (seen.has(call.id) || answered.has(call.id)) continue;
+        repaired.push({
+          role: "tool",
+          content: "Error: cancelled before the tool finished.",
+          tool_call_id: call.id,
+        });
+        answered.add(call.id);
+        seen.add(call.id);
+        added++;
+      }
+      index = next - 1;
+    }
+
+    if (added > 0) {
+      this.messages = repaired;
+      this.save();
+    }
+    return added;
   }
 
   recordTurn(turn: {

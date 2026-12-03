@@ -12,6 +12,8 @@ export interface Tool {
   parameters: Record<string, unknown>;
   /** Read-only tools are allowed in plan mode. */
   readOnly: boolean;
+  /** Tools that do not change the workspace may also run in plan mode. */
+  planSafe?: boolean;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
   summarize?(args: Record<string, unknown>): string;
 }

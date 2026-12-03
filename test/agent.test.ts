@@ -279,6 +279,123 @@ test("plan mode blocks write tools", async () => {
   }
 });
 
+test("cancelling mid-tool leaves every tool call with a result", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      toolCalls: [
+        { id: "call_1", name: "slow", arguments: "{}" },
+        { id: "call_2", name: "slow", arguments: "{}" },
+      ],
+    },
+    { content: "Recovered after the cancel." },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: 512,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const controller = new AbortController();
+    const tools = [
+      ...createTools(),
+      {
+        name: "slow",
+        description: "wait until cancelled",
+        readOnly: false,
+        parameters: { type: "object", properties: {} },
+        async execute(_args: Record<string, unknown>, ctx: { signal?: AbortSignal }) {
+          return await new Promise<string>((_resolve, reject) => {
+            const abort = () => reject(new DOMException("Command aborted", "AbortError"));
+            if (ctx.signal?.aborted) {
+              abort();
+              return;
+            }
+            ctx.signal?.addEventListener("abort", abort, { once: true });
+          });
+        },
+      },
+    ];
+    const agent = new Agent({
+      provider,
+      tools,
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      ui: {
+        onText() {},
+        onToolStart(name) {
+          if (name === "slow") controller.abort();
+        },
+      },
+    });
+
+    await assert.rejects(agent.run("do both", controller.signal));
+    const firstTurnResults = session.messages.filter((message) => message.role === "tool");
+    assert.deepEqual(
+      firstTurnResults.map((message) => message.tool_call_id).sort(),
+      ["call_1", "call_2"],
+    );
+    assert.ok(firstTurnResults.every((message) => /cancelled/i.test(message.content ?? "")));
+
+    await agent.run("try again");
+    assert.equal(session.messages.at(-1)?.content, "Recovered after the cancel.");
+    assert.equal(server.requests, 2);
+  } finally {
+    await server.close();
+  }
+});
+
+test("plan mode allows the plan-safe todo tool", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      toolCalls: [
+        {
+          id: "call_1",
+          name: "todo",
+          arguments: JSON.stringify({ action: "add", text: "inspect the parser" }),
+        },
+      ],
+    },
+    { content: "Added a todo." },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: 512,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, true),
+      session,
+      config,
+      ui: uiFor([], []),
+    });
+
+    await agent.run("plan the work");
+    const toolMessage = session.messages.find((message) => message.role === "tool");
+    assert.match(toolMessage?.content ?? "", /Added #1/);
+    assert.doesNotMatch(toolMessage?.content ?? "", /plan mode/);
+  } finally {
+    await server.close();
+  }
+});
+
 test("edit tool applies a whitespace-tolerant match", async () => {
   const cwd = workspace();
   writeFileSync(path.join(cwd, "sample.ts"), "function greet() {\n  return “hi”;\n}\n");

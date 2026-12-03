@@ -23,10 +23,12 @@ export class ProviderError extends Error {
 }
 
 export function isAbortError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.name === "AbortError" || error.name === "TimeoutError")
-  );
+  return error instanceof Error && error.name === "AbortError";
+}
+
+/** A timeout is not a user cancellation; callers may retry it. */
+export function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === "TimeoutError";
 }
 
 export function formatDuration(ms: number): string {

@@ -1,9 +1,9 @@
 # justcode
 
 A terminal coding assistant with a full-screen Rust TUI and a small, dependency-free
-Node agent. It speaks the OpenAI chat-completions API, so it works with any compatible
-endpoint — a hosted gateway, a local vLLM/SGLang/llama.cpp server, or anything else that
-implements streaming tool calls.
+Node agent. It speaks the OpenAI chat-completions API, plus the Anthropic Messages and
+OpenAI Responses APIs, so it works with any compatible endpoint — a hosted gateway, a
+local vLLM/SGLang/llama.cpp server, or anything else that implements streaming tool calls.
 
 There is no account system, no login, and no credential database. justcode only needs a
 base URL, a model id, and optionally an API key. Out of the box it uses OpenRouter's free
@@ -25,9 +25,17 @@ justcode --cli "fix the failing test"
   reverse history search, `$EDITOR` integration, and Markdown slash commands.
 - Streaming responses, reasoning display, tool calling, permission prompts, sessions,
   context compaction, and plan/build modes.
+- Provider adapters for OpenAI chat-completions, Anthropic Messages, and the OpenAI
+  Responses API, selected from the base URL or with `provider` in config.
+- A model registry built from `/models`: context window, output limits, pricing
+  (including cache prices), and capabilities such as tools, vision, and reasoning.
 - OpenRouter defaults: `deepseek/deepseek-v4.1-flash-1017`, with the API key read from
   `OPENROUTER_KEY` in `~/.env`.
-- Tools: `read`, `write`, `edit`, `multiedit`, `bash`, `grep`, `glob`, `ls`, `todo`.
+- Tools: `read`, `write`, `edit`, `multiedit`, `apply_patch`, `bash`, `bash_output`,
+  `bash_kill`, `webfetch`, optional `websearch`, `grep`, `glob`, `ls`, `todo`, `skill`,
+  and an optional read-only `task` subagent.
+- Hooks, `SKILL.md` skills, MCP servers, post-edit checks, and permission patterns such as
+  `bash(npm test*)`.
 - Sessions and input history persist between runs in SQLite.
 - No app-imposed message caps, metering, or paywalls.
 
@@ -140,27 +148,47 @@ controls whether the reasoning text is displayed.
 `justcode` opens the full-screen interface. It starts immediately and checks the endpoint
 in the background; the connection dot in the header turns green when `/models` responds.
 
+The composer keeps its full readline/emacs keymap (`Ctrl+A`, `Ctrl+E`, `Ctrl+K`,
+`Ctrl+U`, `Ctrl+W`, `Ctrl+Y`, …). Global actions use function keys and `Alt`
+chords so they never shadow text editing.
+
 | Key | Action |
 | --- | --- |
-| `Enter` | send the message |
-| `Alt+Enter`, `Ctrl+J` | insert a newline |
+| `Enter` | send the message; while a turn runs, queue it for the next turn |
+| `Shift+Enter` | insert a newline (requires keyboard enhancement, enabled when available) |
+| `Alt+Enter` | steer the running turn |
 | `Esc` | close a dialog, cancel a request, or clear the composer |
+| `Esc Esc` | open the rewind picker |
 | `Ctrl+C` | cancel, clear, or quit |
 | `Ctrl+Q` | quit |
-| `Ctrl+K` | command palette |
-| `Ctrl+O` / `Ctrl+S` | model picker / session picker |
-| `Ctrl+R` | search prompt history |
-| `Ctrl+G` | edit the prompt in `$VISUAL` / `$EDITOR` |
+| `Ctrl+Shift+P` / `F2` | command palette |
+| `Ctrl+Shift+O` / `F3` | model picker |
+| `Ctrl+Shift+S` / `F4` | session picker (`Ctrl+F` forks the highlighted session) |
+| `Ctrl+F` / `F5` | search the transcript |
+| `F1` | show the help dialog |
+| `Alt+R` | search prompt history |
+| `Alt+G` | edit the prompt in `$VISUAL` / `$EDITOR` |
 | `Shift+Tab` | toggle Plan / Build mode |
-| `Ctrl+P` | toggle Plan / Build mode |
-| `Ctrl+Y` | toggle reasoning display |
-| `Ctrl+T` | cycle colour themes |
-| `Ctrl+L` | clear the transcript |
-| `Ctrl+E` | expand the most recent tool output |
+| `Alt+Y` | show or hide reasoning |
+| `Alt+T` | cycle colour themes |
+| `Alt+M` | toggle mouse capture |
+| `Alt+E` | expand or collapse the selected tool card |
+| `Alt+C` | copy the selected tool output with OSC 52 |
+| `Alt+O` | open the selected tool output in `$PAGER` |
+| `Alt+Down` / `Alt+J` | next tool card |
+| `Alt+Up` / `Alt+K` | previous tool card |
+| `Alt+Home` / `Alt+End` | jump to the top or bottom of the transcript |
 | `PageUp` / `PageDown`, mouse wheel | scroll the transcript |
 
+Bindings can be overridden in `~/.config/justcode/keybindings.json` and, per project, in
+`.justcode/keybindings.json` (the project file wins). The generated file lists every action
+and its default chord, for example `{"palette": ["ctrl+shift+p", "f2"]}`. Unknown actions and
+malformed chords are ignored.
+
 Type `/` to open the slash-command popup, `@` to attach a workspace file, or `!` to run a
-shell command directly. Permission dialogs preview the exact file diff or shell command and
+shell command directly. While a turn is running, `Enter` queues the message (shown as a chip
+above the composer) and `Alt+Enter` steers the active turn at its next tool boundary; queued
+messages run automatically in order. Permission dialogs preview the exact file diff or shell command and
 offer allow once, allow for the session, or deny. When a turn finishes while the terminal is
 unfocused, justcode sends a desktop notification (`notify-send`, with an OSC fallback).
 
@@ -193,14 +221,16 @@ total, workspace only). The `@` popup ranks files with a fuzzy match.
 | | |
 | --- | --- |
 | ![Model picker](docs/screenshots/models.png) | ![Permission dialog with a diff preview](docs/screenshots/permission.png) |
-| Model picker (`Ctrl+O`) | Permission dialog with a diff preview |
+| Model picker (`F3`) | Permission dialog with a diff preview |
 | ![Session picker](docs/screenshots/sessions.png) | ![Slash-command popup](docs/screenshots/commands.png) |
-| Session picker (`Ctrl+S`) | Slash-command popup |
+| Session picker (`F4`) | Slash-command popup |
 
 ![Help dialog listing keys and the active connection](docs/screenshots/help.png)
 
-Themes: `mono` (default, monochrome chrome with colored accents), `justcode`, and
-`midnight`. Select one with `--theme` or `Ctrl+T`.
+Themes: `mono` (default, monochrome chrome with colored accents), `justcode`, `midnight`,
+`light` for bright terminals, and `terminal`, which leaves colours to your emulator. Select
+one with `--theme` or cycle with `Alt+T`; the choice is saved to
+`~/.config/justcode/config.json`.
 
 Backend selection can be overridden with `--backend <path/to/src/rpc.ts>` or
 `JUSTCODE_BACKEND`. `JUSTCODE_TUI` selects the TUI binary for the `justcode` launcher.
@@ -219,7 +249,14 @@ justcode --cli --resume ses_abc123     # resume a specific session
 justcode --cli --plan "refactor?"      # start read-only (the default)
 justcode --cli --build "fix it"        # allow writes and commands after approval
 justcode --cli -y "format the repo"    # auto-approve tools (careful)
+justcode --cli -p --output-format json "summarize src"
+justcode --cli -p --output-format stream-json "explain this repository"
 ```
+
+`--output-format json` prints exactly one JSON result object; `stream-json` prints one JSON
+event per line and ends with the same result object. Both imply print mode. In machine mode
+nothing except protocol objects reaches stdout, diagnostics go to stderr, and permission
+prompts are denied unless you pass `-y` (or set permissions to `allow`).
 
 Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--build`,
 `--list`, `-h/--help`, `-v/--version`.
@@ -245,6 +282,9 @@ Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--build`
 | `/rewind <id>` | restore a checkpoint's conversation and files |
 | `/init` | generate a `JUSTCODE.md` for this repository |
 | `/tools` | list tools and their permission modes |
+| `/skills` | list installed `SKILL.md` skills |
+| `/ps` | list background shell jobs |
+| `/mcp` | show configured MCP servers and their tools |
 | `/connection` | show and re-check the endpoint |
 | `/verbose` | toggle full tool output |
 | `/reasoning` | toggle the reasoning stream |
@@ -261,20 +301,93 @@ Custom commands discovered from the same directories work as `/name arguments`.
 
 | Tool | Purpose | Default permission |
 | --- | --- | --- |
-| `read` | read files with line numbers | allow |
+| `read` | read files (or images for vision models) with line numbers | allow |
 | `write` | create or overwrite a file | ask |
 | `edit` | exact-string replacement with a diff | ask |
 | `multiedit` | several replacements in one file | ask |
-| `bash` | run a shell command (timeout, process-group kill) | ask |
+| `apply_patch` | add, update, and delete multiple files atomically | ask |
+| `bash` | run a shell command; `run_in_background` starts a job | ask |
+| `bash_output` | read output from a background job | allow |
+| `bash_kill` | stop a background job | ask |
 | `grep` | search file contents | allow |
 | `glob` | find files by pattern | allow |
 | `ls` | list a directory | allow |
+| `webfetch` | fetch a public URL and return readable text | allow |
+| `websearch` | search the web (requires `websearch` config) | allow |
 | `todo` | keep a short task list | allow |
+| `skill` | load a `SKILL.md`'s full instructions | allow |
+| `task` | run a read-only subagent in a fresh context | allow |
+| `mcp__*` | tools exposed by configured MCP servers | from MCP annotations |
 
 When a tool needs approval you can allow it once, allow it for the session, or deny it.
 justcode starts in Plan mode, which blocks every non-read-only tool. Switch to Build mode
 (`--build`, `/mode build`, or `Shift+Tab`) to let writes, edits, and bash ask first.
 `--yolo` (or `/yolo`) skips prompts entirely.
+
+Session approval is narrow: allowing `bash` records the command prefix you actually ran
+(for example `npm test*`) instead of allowing every shell command. Permission patterns can
+also be configured directly:
+
+```json
+{
+  "permissions": {
+    "bash(npm test*)": "allow",
+    "bash(git status)": "allow",
+    "write(docs/*)": "deny",
+    "read": "allow"
+  }
+}
+```
+
+Every segment of a chained command must match before a wildcard rule applies, and wildcards
+never cover `$(...)`, backticks, or redirections. The `permissionRules` array accepts the
+same data as `{ "tool": "bash", "pattern": "npm test*", "mode": "allow" }`.
+
+Writes are atomic, and `edit`, `multiedit`, and `apply_patch` refuse to run when the file was
+not read first or has changed since it was read. Provide `run_in_background: true` to `bash`
+to start long-running servers; use `bash_output` (with an optional `wait` in milliseconds)
+and `bash_kill`, or `/ps` in the CLI/TUI.
+
+## Hooks, skills, MCP, and checks
+
+**Hooks** run a shell command around lifecycle events. Exit code 2 blocks the action
+(`PreToolUse`, `UserPromptSubmit`, `Stop`, `PreCompact`); any other non-zero exit is shown as
+an advisory. The hook receives a JSON payload on stdin plus `JUSTCODE_HOOK`,
+`JUSTCODE_TOOL`, `JUSTCODE_CWD`, and `JUSTCODE_SESSION_ID`. Events are `PreToolUse`,
+`PostToolUse`, `UserPromptSubmit`, `SessionStart`, `Stop`, and `PreCompact`; an optional
+`matcher` is a regular expression over the tool name.
+
+**Skills** are Markdown files with YAML frontmatter named `SKILL.md`. They are discovered
+under `~/.config/justcode/skills/`, `./.justcode/skills/`, and any `skillsDirs` entries.
+The system prompt lists each skill's name and description; the model calls the `skill` tool
+to load the full instructions.
+
+```markdown
+---
+name: code-review
+description: Review a change for bugs and missing tests
+allowed-tools: read, grep, bash
+---
+
+Read the diff, then report concrete problems first.
+```
+
+**MCP servers** can be started over stdio or HTTP. They are discovered lazily on the first
+turn. When a server exposes more tools than `mcpToolSearchThreshold`, only matching tools
+are exposed and the model can call `tool_search` to activate more.
+
+**Post-edit checks** run configured commands after a successful file change, optionally
+filtered by globs. A failed check is returned to the model as a tool error so it can fix the
+problem.
+
+```json
+{
+  "postEditChecks": [
+    { "name": "types", "command": "npm run check", "globs": ["src/**/*.ts"] },
+    { "name": "tests", "command": "npm test", "globs": ["test/**/*.ts"], "timeoutMs": 300000 }
+  ]
+}
+```
 
 ## Audit log and checkpoints
 
@@ -301,6 +414,7 @@ marked partial. File snapshots are content-addressed under
   "model": "deepseek/deepseek-v4.1-flash-1017",
   "baseUrl": "https://openrouter.ai/api/v1",
   "apiKey": "",
+  "provider": "openai-chat",
   "maxTokens": 8192,
   "temperature": 0.2,
   "contextWindow": 200000,
@@ -310,7 +424,9 @@ marked partial. File snapshots are content-addressed under
   "allowOutsideWorkspace": false,
   "showReasoning": false,
   "reasoningEffort": "high",
-  "pricing": { "input": 0.02, "output": 0.2 },
+  "roundTripReasoning": true,
+  "smallModel": "deepseek/deepseek-v4.1-flash-1017",
+  "pricing": { "input": 0.02, "output": 0.2, "cacheRead": 0.002 },
   "permissions": {
     "read": "allow",
     "glob": "allow",
@@ -320,10 +436,33 @@ marked partial. File snapshots are content-addressed under
     "write": "ask",
     "edit": "ask",
     "multiedit": "ask",
-    "bash": "ask"
-  }
+    "bash": "ask",
+    "bash(npm test*)": "allow"
+  },
+  "mcpToolSearchThreshold": 20,
+  "mcpServers": {
+    "docs": { "transport": "stdio", "command": "docs-mcp", "args": ["--stdio"] },
+    "remote": { "transport": "http", "url": "https://example.test/mcp" }
+  },
+  "hooks": [
+    { "event": "PreToolUse", "matcher": "write", "command": "team-lint-hook" }
+  ],
+  "postEditChecks": [
+    { "name": "types", "command": "npm run check", "globs": ["src/**/*.ts"] }
+  ],
+  "skillsDirs": ["./team-skills"],
+  "websearch": { "provider": "tavily", "apiKey": "" }
 }
 ```
+
+`provider` forces a protocol (`openai-chat`, `anthropic`, `openai-responses`); otherwise it
+is inferred from the base URL, with `openai-chat` as the fallback. `roundTripReasoning`
+controls whether provider reasoning blocks are sent back on follow-up tool turns.
+`smallModel` is used by the `task` subagent when set.
+
+The `websearch` tool is only registered when this section is present. `provider` may be
+`brave` (default) or `tavily`; `url` overrides the endpoint and `apiKey` supplies the
+credential. `webfetch` needs no configuration.
 
 Leave `apiKey` empty (or omit it) for endpoints that do not need one; with OpenRouter the
 key is picked up from `OPENROUTER_KEY` in `~/.env`. Environment overrides:
@@ -358,10 +497,13 @@ credits to OpenRouter to raise the free-model cap.
 ## Safety
 
 - Writes and edits are confined to the working directory unless `allowOutsideWorkspace`
-  is enabled. Symlinks are resolved before the check.
+  is enabled. Symlinks are resolved before the check, and file writes are atomic.
 - Shell commands run with a timeout (default 120s) and are killed as a process group when
-  they time out or you cancel.
-- Nothing is sent anywhere except the configured model endpoint. No telemetry.
+  they time out or you cancel. Background jobs are killed when the session shuts down.
+- `webfetch` accepts only public `http(s)` URLs and refuses localhost and private ranges.
+  MCP servers and hooks run the commands you configure, with your privileges.
+- Nothing is sent anywhere except the configured model endpoint and the URLs you fetch or
+  search. No telemetry.
 - API keys are read into the config object only. `~/.env` is never copied into
   `process.env`, so commands run by the agent cannot inherit the key.
 - The TUI never stores API keys; config is read from the files and environment above.
@@ -372,29 +514,48 @@ credits to OpenRouter to raise the free-model cap.
 tui/                Rust full-screen UI (ratatui)
   src/main.rs       argument parsing, terminal setup, event loop
   src/backend.rs    spawns and speaks JSONL with the Node agent
-  src/protocol.rs   event/message types
-  src/app.rs        state, key handling, actions
-  src/ui.rs         layout, transcript, composer, modals
-  src/theme.rs      colour themes and Markdown styles
+  src/protocol.rs   generated wire types (included from OUT_DIR)
+  src/app.rs        App state and the public facade
+  src/app/          transcript, composer, commands, requests, keymap, modals
+  src/ui.rs         layout, transcript, composer, tool cards, modals
+  src/diff.rs       structured unified-diff parsing and word highlights
+  src/fuzzy.rs      shared fuzzy matcher for every picker
+  src/clipboard.rs  OSC 52 clipboard copy
+  src/theme.rs      colour themes, config persistence, Markdown styles
+  src/demo.rs       deterministic fixtures for screenshots and snapshots
+  schema/           JSON Schema for the TUI/backend protocol
+  build.rs          generates the protocol types from the schema
+  tests/            TestBackend snapshot tests
 src/rpc.ts          headless JSONL backend used by the TUI
 src/cli.ts          line-oriented CLI
+src/controller.ts   shared bootstrap, runtime state, and command handlers
+src/args.ts         argument parsing shared by the CLI and RPC backend
+src/output.ts       json / stream-json print-mode adapter
 src/config.ts       defaults, config files, environment, key resolution
 src/dotenv.ts       reads ~/.env and ./.env without touching process.env
 src/agent.ts        the tool loop: stream -> tool calls -> results -> repeat
-src/provider.ts     OpenAI-compatible SSE client, retries, 429 handling
+src/provider.ts     provider facade with retries and model listing
+src/providers/      OpenAI chat, Anthropic, and Responses adapters
+src/models/         /models parsing, pricing, capabilities, disk cache
+src/hooks.ts        lifecycle hook runner
+src/skills.ts       SKILL.md discovery and the skill tool
+src/checks.ts       post-edit command checks
+src/mcp/            MCP stdio/HTTP transports and tool manager
 src/session.ts      conversation state, SQLite persistence, auto-compaction
-src/permissions.ts  allow / ask / deny policy, plan and build modes
+src/permissions.ts  allow / ask / deny policy, patterns, plan and build modes
 src/commands.ts     custom Markdown slash commands
 src/mentions.ts     @file attachment expansion and the fuzzy file list
 src/git.ts          branch and dirty-state lookup for the status bar
-src/tools/          read, write, edit, multiedit, bash, grep, glob, ls, todo
+src/tools/          read, write, edit, multiedit, apply_patch, bash,
+                    background jobs, webfetch, grep, glob, ls, todo, task
 ```
 
-The TUI and CLI share the same agent. The TUI starts `src/rpc.ts` as a child process and
-exchanges one JSON object per line: prompts, commands, permission answers, and shutdown
-going in; streaming text, reasoning, tool events, usage, state, and command responses
-coming out. That boundary keeps the TUI responsive and leaves room for a future native
-Rust agent without changing the interface.
+The TUI and CLI share the same `Controller` and agent. The TUI starts `src/rpc.ts` as a
+child process and exchanges one JSON object per line: prompts (including queued and steered
+prompts), commands, permission answers, and shutdown going in; streaming text, reasoning,
+tool events, queue state, usage, state, and command responses coming out. That boundary
+keeps the TUI responsive and leaves room for a future native Rust agent without changing the
+interface.
 
 ## Development
 
@@ -413,8 +574,8 @@ cargo run --manifest-path tui/Cargo.toml --example render_demo
 
 That draws each frame into a `TestBackend`, converts the buffer to SVG, and rasterises
 it to `docs/screenshots/*.png` with `rsvg-convert` (install `librsvg2-bin` if the PNGs
-are skipped). Edit the demo data in `tui/examples/render_demo.rs` to change what the
-screenshots show.
+are skipped). Edit the fixtures in `tui/src/demo.rs` to change what the screenshots
+show; the same fixtures drive the `TestBackend` snapshot tests in `tui/tests/`.
 
 For manual TUI work without spending quota, start any OpenAI-compatible mock that streams
 SSE (see `test/mock-server.ts` for a scriptable example), then point the TUI at it:

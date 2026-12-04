@@ -124,6 +124,12 @@ function db(): DatabaseSync {
   if (database) return database;
   mkdirSync(dataDir(), { recursive: true });
   const instance = new DatabaseSync(sessionsDbPath());
+  // WAL keeps reads fast while a turn is appending messages.
+  instance.exec(`
+    pragma journal_mode = wal;
+    pragma synchronous = normal;
+    pragma temp_store = memory;
+  `);
   instance.exec(`
     create table if not exists sessions (
       id text primary key,
@@ -166,9 +172,29 @@ function db(): DatabaseSync {
       partial integer not null default 0
     );
     create index if not exists checkpoints_session on checkpoints(session_id, id desc);
+    create table if not exists session_messages (
+      session_id text not null,
+      seq integer not null,
+      message text not null,
+      primary key (session_id, seq)
+    );
   `);
   database = instance;
   return instance;
+}
+
+type Statement = ReturnType<DatabaseSync["prepare"]>;
+
+const statements = new Map<string, Statement>();
+
+/** Reuse prepared statements instead of recompiling every query. */
+function statement(sql: string): Statement {
+  let prepared = statements.get(sql);
+  if (!prepared) {
+    prepared = db().prepare(sql);
+    statements.set(sql, prepared);
+  }
+  return prepared;
 }
 
 function newId(): string {
@@ -210,6 +236,12 @@ export class Session {
   messages: ChatMessage[];
   inputTokens: number;
   outputTokens: number;
+  /** Prompt tokens reported by the provider for the most recent request. */
+  lastPromptTokens = 0;
+  /** Prompt tokens served from a provider cache on the most recent request. */
+  lastCacheReadTokens = 0;
+  /** Ephemeral sessions (subagents) are never written to the database. */
+  persist = true;
 
   constructor(init: {
     id?: string;
@@ -221,6 +253,7 @@ export class Session {
     updatedAt?: number;
     inputTokens?: number;
     outputTokens?: number;
+    persist?: boolean;
   }) {
     this.id = init.id ?? newId();
     this.title = init.title ?? "";
@@ -231,6 +264,7 @@ export class Session {
     this.updatedAt = init.updatedAt ?? this.createdAt;
     this.inputTokens = init.inputTokens ?? 0;
     this.outputTokens = init.outputTokens ?? 0;
+    this.persist = init.persist ?? true;
   }
 
   static create(cwd: string, model: string): Session {
@@ -240,28 +274,51 @@ export class Session {
   }
 
   static load(id: string): Session {
-    const row = db().prepare("select * from sessions where id = ?").get(id) as Row | undefined;
+    const row = statement("select * from sessions where id = ?").get(id) as Row | undefined;
     if (!row) throw new Error(`Session not found: ${id}`);
     return Session.fromRow(row);
   }
 
+  /**
+   * Copy a saved session into a new one so the original stays untouched.
+   * The fork keeps the full message history but gets a fresh id and title.
+   */
+  static fork(id: string): Session {
+    const source = Session.load(id);
+    const fork = new Session({
+      title: source.title ? `${source.title} (fork)` : "Fork",
+      cwd: source.cwd,
+      model: source.model,
+      messages: source.messages.map((message) => structuredClone(message)),
+      inputTokens: source.inputTokens,
+      outputTokens: source.outputTokens,
+    });
+    fork.save();
+    return fork;
+  }
+
   static latest(cwd: string): Session | undefined {
-    const row = db()
-      .prepare("select * from sessions where cwd = ? order by updated_at desc limit 1")
+    const row = statement("select * from sessions where cwd = ? order by updated_at desc limit 1")
       .get(cwd) as Row | undefined;
     return row ? Session.fromRow(row) : undefined;
   }
 
   static list(limit = 20): Array<Pick<Row, "id" | "title" | "cwd" | "updated_at" | "model">> {
-    return db()
-      .prepare("select id, title, cwd, updated_at, model from sessions order by updated_at desc limit ?")
+    return statement("select id, title, cwd, updated_at, model from sessions order by updated_at desc limit ?")
       .all(limit) as Array<Pick<Row, "id" | "title" | "cwd" | "updated_at" | "model">>;
   }
 
   private static fromRow(row: Row): Session {
     let messages: ChatMessage[] = [];
     try {
-      messages = JSON.parse(row.messages) as ChatMessage[];
+      const rows = statement(
+        "select message from session_messages where session_id = ? order by seq asc",
+      ).all(row.id) as Array<{ message: string }>;
+      if (rows.length > 0) {
+        messages = rows.map((entry) => JSON.parse(entry.message) as ChatMessage);
+      } else {
+        messages = JSON.parse(row.messages) as ChatMessage[];
+      }
     } catch {
       messages = [];
     }
@@ -276,14 +333,38 @@ export class Session {
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,
     });
+    session.ensureMessageRows();
     session.fillCancelledToolCalls();
     return session;
   }
 
+  /** Backfill the append-only table for sessions saved before it existed. */
+  private ensureMessageRows(): void {
+    if (this.messages.length === 0) return;
+    const count = statement(
+      "select count(*) as n from session_messages where session_id = ?",
+    ).get(this.id) as { n: number } | undefined;
+    if ((count?.n ?? 0) > 0) return;
+    const insert = statement(
+      "insert into session_messages (session_id, seq, message) values (?, ?, ?)",
+    );
+    db().exec("begin");
+    try {
+      this.messages.forEach((message, index) => {
+        insert.run(this.id, index, JSON.stringify(message));
+      });
+      db().exec("commit");
+    } catch (error) {
+      db().exec("rollback");
+      throw error;
+    }
+  }
+
   save(): void {
+    if (!this.persist) return;
     this.updatedAt = Date.now();
-    db()
-      .prepare(
+    const encoded = JSON.stringify(this.messages);
+    statement(
         `insert into sessions (id, title, cwd, model, created_at, updated_at, messages, input_tokens, output_tokens)
          values (?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(id) do update set
@@ -302,10 +383,27 @@ export class Session {
         this.model,
         this.createdAt,
         this.updatedAt,
-        JSON.stringify(this.messages),
+        encoded,
         this.inputTokens,
         this.outputTokens,
       );
+
+    // Keep the append-only table in step with wholesale message changes
+    // (compaction, rewind, reset). Appends avoid this path.
+    db().exec("begin");
+    try {
+      statement("delete from session_messages where session_id = ?").run(this.id);
+      const insert = statement(
+        "insert into session_messages (session_id, seq, message) values (?, ?, ?)",
+      );
+      this.messages.forEach((message, index) => {
+        insert.run(this.id, index, JSON.stringify(message));
+      });
+      db().exec("commit");
+    } catch (error) {
+      db().exec("rollback");
+      throw error;
+    }
   }
 
   addMessage(message: ChatMessage): void {
@@ -313,13 +411,25 @@ export class Session {
     if (message.role === "user" && this.title === "") {
       this.title = (message.content ?? "").trim().replace(/\s+/g, " ").slice(0, 70);
     }
-    this.save();
+    this.ensureMessageRows();
+    // Append one row instead of rewriting the whole transcript.
+    this.updatedAt = Date.now();
+    statement(
+      "insert or replace into session_messages (session_id, seq, message) values (?, ?, ?)",
+    ).run(this.id, this.messages.length - 1, JSON.stringify(message));
+    statement(
+      "update sessions set title = ?, updated_at = ?, input_tokens = ?, output_tokens = ? where id = ?",
+    ).run(this.title, this.updatedAt, this.inputTokens, this.outputTokens, this.id);
   }
 
   addUsage(usage: Usage | undefined): void {
     if (!usage) return;
     this.inputTokens += usage.prompt_tokens ?? 0;
     this.outputTokens += usage.completion_tokens ?? 0;
+    if (usage.prompt_tokens && usage.prompt_tokens > 0) {
+      this.lastPromptTokens = usage.prompt_tokens;
+      this.lastCacheReadTokens = usage.prompt_tokens_details?.cached_tokens ?? 0;
+    }
   }
 
   /**
@@ -389,15 +499,13 @@ export class Session {
     cost?: number;
     durationMs: number;
   }): TurnUsage {
-    const row = db()
-      .prepare(
+    const row = statement(
         "select coalesce(max(turn_index), 0) as value from turn_usage where session_id = ?",
       )
       .get(this.id) as { value?: number } | undefined;
     const index = (row?.value ?? 0) + 1;
     const createdAt = Date.now();
-    db()
-      .prepare(
+    statement(
         `insert into turn_usage
           (session_id, turn_index, model, input_tokens, output_tokens, cost, duration_ms, created_at)
          values (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -425,8 +533,7 @@ export class Session {
 
   recentTurns(limit = 20): TurnUsage[] {
     const count = Math.max(1, Math.min(100, Math.floor(limit)));
-    const rows = db()
-      .prepare(
+    const rows = statement(
         "select turn_index, model, input_tokens, output_tokens, cost, duration_ms, created_at from turn_usage where session_id = ? order by turn_index desc limit ?",
       )
       .all(this.id, count) as TurnRow[];
@@ -456,8 +563,7 @@ export class Session {
     const files = init.files ?? [];
     const partial = init.partial ?? false;
     const gitClean = init.gitClean ?? false;
-    const result = db()
-      .prepare(
+    const result = statement(
         `insert into checkpoints
           (session_id, label, kind, created_at, message_index, input_tokens, output_tokens,
            messages, todos, files, git_head, git_clean, partial)
@@ -499,8 +605,7 @@ export class Session {
 
   /** All checkpoints at or after an id, oldest first. */
   checkpointsSince(id: number): CheckpointSummary[] {
-    const rows = db()
-      .prepare(
+    const rows = statement(
         "select id, session_id, label, kind, created_at, message_index, input_tokens, output_tokens, files, git_head, git_clean, partial from checkpoints where session_id = ? and id >= ? order by id asc",
       )
       .all(this.id, id) as CheckpointSummaryRow[];
@@ -509,8 +614,7 @@ export class Session {
 
   listCheckpoints(limit = 20): CheckpointSummary[] {
     const count = Math.max(1, Math.min(100, Math.floor(limit)));
-    const rows = db()
-      .prepare(
+    const rows = statement(
         "select id, session_id, label, kind, created_at, message_index, input_tokens, output_tokens, files, git_head, git_clean, partial from checkpoints where session_id = ? order by id desc limit ?",
       )
       .all(this.id, count) as CheckpointSummaryRow[];
@@ -518,8 +622,7 @@ export class Session {
   }
 
   getCheckpoint(id: number): CheckpointRecord | undefined {
-    const row = db()
-      .prepare("select * from checkpoints where id = ? and session_id = ?")
+    const row = statement("select * from checkpoints where id = ? and session_id = ?")
       .get(id, this.id) as CheckpointRow | undefined;
     if (!row) return undefined;
     const parse = <T>(value: string, fallback: T): T => {
@@ -544,28 +647,24 @@ export class Session {
     files: CheckpointFile[],
     partial: boolean,
   ): void {
-    db()
-      .prepare(
+    statement(
         "update checkpoints set files = ?, partial = ? where id = ? and session_id = ?",
       )
       .run(JSON.stringify(files), partial ? 1 : 0, id, this.id);
   }
 
   deleteTurnsAfter(createdAt: number): void {
-    db()
-      .prepare("delete from turn_usage where session_id = ? and created_at > ?")
+    statement("delete from turn_usage where session_id = ? and created_at > ?")
       .run(this.id, createdAt);
   }
 
   deleteCheckpointsAfter(id: number, keepId?: number): void {
     if (keepId === undefined) {
-      db()
-        .prepare("delete from checkpoints where session_id = ? and id > ?")
+      statement("delete from checkpoints where session_id = ? and id > ?")
         .run(this.id, id);
       return;
     }
-    db()
-      .prepare(
+    statement(
         "delete from checkpoints where session_id = ? and id > ? and id != ?",
       )
       .run(this.id, id, keepId);
@@ -582,7 +681,7 @@ export class Session {
     this.messages = [];
     this.inputTokens = 0;
     this.outputTokens = 0;
-    db().prepare("delete from turn_usage where session_id = ?").run(this.id);
+    statement("delete from turn_usage where session_id = ?").run(this.id);
     this.save();
   }
 
@@ -593,7 +692,9 @@ export class Session {
   shouldCompact(config: Config): boolean {
     if (this.messages.length < 8) return false;
     const budget = config.contextWindow * config.compactAt - config.maxTokens;
-    return this.estimatedTokens() > budget;
+    // Prefer the provider's real prompt size over the character estimate.
+    const used = Math.max(this.estimatedTokens(), this.lastPromptTokens);
+    return used > budget;
   }
 
   async compact(provider: Provider, config: Config, signal?: AbortSignal): Promise<boolean> {
@@ -636,6 +737,7 @@ export class Session {
 }
 
 export function closeSessions(): void {
+  statements.clear();
   database?.close();
   database = undefined;
 }

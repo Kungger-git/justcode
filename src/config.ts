@@ -24,12 +24,67 @@ export function parseReasoningEffort(value: string): ReasoningEffort | undefined
 export interface Pricing {
   input: number;
   output: number;
+  /** Price for tokens served from a provider cache. */
+  cacheRead?: number;
+  /** Price for tokens written to a provider cache. */
+  cacheWrite?: number;
+}
+
+export type ProviderKind = "openai-chat" | "anthropic" | "openai-responses";
+
+/** A permission rule such as `bash(npm test*)`. */
+export interface PermissionRule {
+  tool: string;
+  /** Glob-ish pattern matched against the tool's command or path. */
+  pattern?: string;
+  mode: PermissionMode;
+}
+
+export interface McpServerConfig {
+  transport: "stdio" | "http";
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
+export interface HookConfig {
+  event:
+    | "PreToolUse"
+    | "PostToolUse"
+    | "UserPromptSubmit"
+    | "SessionStart"
+    | "Stop"
+    | "PreCompact";
+  matcher?: string;
+  command: string;
+  timeoutMs?: number;
+}
+
+export interface PostEditCheckConfig {
+  name: string;
+  command: string;
+  globs?: string[];
+  timeoutMs?: number;
+  failOnError?: boolean;
+}
+
+export interface WebsearchConfig {
+  /** A Brave-style or Tavily-style endpoint. */
+  url?: string;
+  apiKey?: string;
+  /** "brave" expects { q } and X-Subscription-Token; "tavily" expects { query }. */
+  provider?: "brave" | "tavily";
 }
 
 export interface Config {
   model: string;
   baseUrl: string;
   apiKey: string | undefined;
+  /** Force a provider protocol; otherwise it is picked from baseUrl. */
+  provider?: ProviderKind;
   maxTokens: number;
   temperature: number;
   contextWindow: number;
@@ -40,7 +95,19 @@ export interface Config {
   allowOutsideWorkspace: boolean;
   showReasoning: boolean;
   reasoningEffort: ReasoningEffort | undefined;
+  /** Return provider reasoning blocks on follow-up tool turns. */
+  roundTripReasoning: boolean;
+  /** Optional cheaper model for the task subagent. */
+  smallModel?: string;
   permissions: Record<string, PermissionMode>;
+  /** Rules parsed from keys such as `bash(npm test*)`. */
+  permissionRules: PermissionRule[];
+  mcpServers: Record<string, McpServerConfig>;
+  mcpToolSearchThreshold: number;
+  hooks: HookConfig[];
+  postEditChecks: PostEditCheckConfig[];
+  skillsDirs: string[];
+  websearch?: WebsearchConfig;
   /** Optional token prices for the status line. Purely informational. */
   pricing?: Pricing;
 }
@@ -95,6 +162,8 @@ export function defaultConfig(): Config {
     allowOutsideWorkspace: false,
     showReasoning: false,
     reasoningEffort: undefined,
+    roundTripReasoning: true,
+    smallModel: undefined,
     permissions: {
       read: "allow",
       glob: "allow",
@@ -106,6 +175,12 @@ export function defaultConfig(): Config {
       multiedit: "ask",
       bash: "ask",
     },
+    permissionRules: [],
+    mcpServers: {},
+    mcpToolSearchThreshold: 20,
+    hooks: [],
+    postEditChecks: [],
+    skillsDirs: [],
   };
 }
 
@@ -114,10 +189,16 @@ export function estimateCostWithPricing(
   pricing: Pricing | undefined,
   inputTokens: number,
   outputTokens: number,
+  cache: { cachedInputTokens?: number; cacheWriteTokens?: number } = {},
 ): number | undefined {
   if (!pricing) return undefined;
+  const cached = Math.max(0, Math.min(inputTokens, cache.cachedInputTokens ?? 0));
+  const cacheWrites = Math.max(0, cache.cacheWriteTokens ?? 0);
+  const fresh = Math.max(0, inputTokens - cached);
   const cost =
-    (inputTokens / 1_000_000) * pricing.input +
+    (fresh / 1_000_000) * pricing.input +
+    (cached / 1_000_000) * (pricing.cacheRead ?? pricing.input) +
+    (cacheWrites / 1_000_000) * (pricing.cacheWrite ?? pricing.input) +
     (outputTokens / 1_000_000) * pricing.output;
   return Number.isFinite(cost) && cost >= 0 ? cost : undefined;
 }
@@ -196,15 +277,51 @@ function merge(base: Config, override: Record<string, unknown>): Config {
     if (key === "permissions") {
       if (!value || typeof value !== "object" || Array.isArray(value)) continue;
       const permissions: Record<string, PermissionMode> = { ...base.permissions };
-      for (const [tool, mode] of Object.entries(value as Record<string, unknown>)) {
+      const rules: PermissionRule[] = [...base.permissionRules];
+      const parseMode = (mode: unknown, tool: string): PermissionMode => {
         if (mode !== "allow" && mode !== "ask" && mode !== "deny") {
           throw new Error(
             `Invalid permission "${String(mode)}" for "${tool}". Use allow, ask, or deny.`,
           );
         }
-        permissions[tool] = mode;
+        return mode;
+      };
+      for (const [tool, mode] of Object.entries(value as Record<string, unknown>)) {
+        const pattern = /^([A-Za-z0-9_.-]+)\((.*)\)$/.exec(tool);
+        if (pattern) {
+          rules.push({
+            tool: pattern[1],
+            pattern: pattern[2],
+            mode: parseMode(mode, tool),
+          });
+          continue;
+        }
+        permissions[tool] = parseMode(mode, tool);
       }
       next.permissions = permissions;
+      next.permissionRules = rules;
+      continue;
+    }
+    if (key === "permissionRules") {
+      if (!Array.isArray(value)) throw new Error("permissionRules must be an array.");
+      next.permissionRules = value.map((raw, index) => {
+        if (!raw || typeof raw !== "object") {
+          throw new Error(`permissionRules[${index}] must be an object.`);
+        }
+        const item = raw as Record<string, unknown>;
+        if (typeof item.tool !== "string" || item.tool.length === 0) {
+          throw new Error(`permissionRules[${index}].tool must be a non-empty string.`);
+        }
+        const mode = item.mode;
+        if (mode !== "allow" && mode !== "ask" && mode !== "deny") {
+          throw new Error(`permissionRules[${index}].mode must be allow, ask, or deny.`);
+        }
+        return {
+          tool: item.tool,
+          pattern: typeof item.pattern === "string" ? item.pattern : undefined,
+          mode,
+        };
+      });
       continue;
     }
     if (key === "pricing") {
@@ -223,7 +340,19 @@ function merge(base: Config, override: Record<string, unknown>): Config {
         }
         return raw;
       };
+      const optionalPrice = (name: "cacheRead" | "cacheWrite"): number | undefined => {
+        const raw = item[name];
+        if (raw === undefined || raw === null) return undefined;
+        if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+          throw new Error(`pricing.${name} must be a non-negative number (per million tokens).`);
+        }
+        return raw;
+      };
       next.pricing = { input: price("input"), output: price("output") };
+      const cacheRead = optionalPrice("cacheRead");
+      const cacheWrite = optionalPrice("cacheWrite");
+      if (cacheRead !== undefined) next.pricing.cacheRead = cacheRead;
+      if (cacheWrite !== undefined) next.pricing.cacheWrite = cacheWrite;
       continue;
     }
     if (key === "reasoningEffort") {
@@ -239,6 +368,204 @@ function merge(base: Config, override: Record<string, unknown>): Config {
         );
       }
       next.reasoningEffort = effort;
+      continue;
+    }
+    if (key === "provider") {
+      if (value === null || value === undefined || value === "") {
+        next.provider = undefined;
+        continue;
+      }
+      if (
+        value !== "openai-chat" &&
+        value !== "anthropic" &&
+        value !== "openai-responses"
+      ) {
+        throw new Error(
+          'provider must be "openai-chat", "anthropic", or "openai-responses".',
+        );
+      }
+      next.provider = value;
+      continue;
+    }
+    if (key === "smallModel") {
+      if (value === null || value === "") {
+        next.smallModel = undefined;
+        continue;
+      }
+      if (typeof value !== "string") throw new Error("smallModel must be a string.");
+      next.smallModel = value;
+      continue;
+    }
+    if (key === "skillsDirs") {
+      if (!Array.isArray(value)) throw new Error("skillsDirs must be an array.");
+      next.skillsDirs = value.map((raw, index) => {
+        if (typeof raw !== "string" || raw.trim().length === 0) {
+          throw new Error(`skillsDirs[${index}] must be a non-empty string.`);
+        }
+        return raw;
+      });
+      continue;
+    }
+    if (key === "mcpToolSearchThreshold") {
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 1) {
+        throw new Error("mcpToolSearchThreshold must be a number of at least 1.");
+      }
+      next.mcpToolSearchThreshold = Math.floor(value);
+      continue;
+    }
+    if (key === "mcpServers") {
+      if (value === null) {
+        next.mcpServers = {};
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("mcpServers must be an object keyed by server name.");
+      }
+      const servers: Record<string, McpServerConfig> = {};
+      for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error(`mcpServers.${name} must be an object.`);
+        }
+        const item = raw as Record<string, unknown>;
+        const transport = item.transport ?? (item.url ? "http" : "stdio");
+        if (transport !== "stdio" && transport !== "http") {
+          throw new Error(`mcpServers.${name}.transport must be "stdio" or "http".`);
+        }
+        const strings = (field: unknown, label: string): string[] | undefined => {
+          if (field === undefined || field === null) return undefined;
+          if (!Array.isArray(field) || field.some((entry) => typeof entry !== "string")) {
+            throw new Error(`mcpServers.${name}.${label} must be an array of strings.`);
+          }
+          return field as string[];
+        };
+        const record = (field: unknown, label: string): Record<string, string> | undefined => {
+          if (field === undefined || field === null) return undefined;
+          if (!field || typeof field !== "object" || Array.isArray(field)) {
+            throw new Error(`mcpServers.${name}.${label} must be an object.`);
+          }
+          const result: Record<string, string> = {};
+          for (const [key, entry] of Object.entries(field as Record<string, unknown>)) {
+            if (typeof entry !== "string") {
+              throw new Error(`mcpServers.${name}.${label}.${key} must be a string.`);
+            }
+            result[key] = entry;
+          }
+          return result;
+        };
+        if (transport === "stdio" && typeof item.command !== "string") {
+          throw new Error(`mcpServers.${name}.command is required for stdio transport.`);
+        }
+        if (transport === "http" && typeof item.url !== "string") {
+          throw new Error(`mcpServers.${name}.url is required for http transport.`);
+        }
+        servers[name] = {
+          transport,
+          command: typeof item.command === "string" ? item.command : undefined,
+          args: strings(item.args, "args"),
+          env: record(item.env, "env"),
+          cwd: typeof item.cwd === "string" ? item.cwd : undefined,
+          url: typeof item.url === "string" ? item.url : undefined,
+          headers: record(item.headers, "headers"),
+        };
+      }
+      next.mcpServers = servers;
+      continue;
+    }
+    if (key === "hooks") {
+      if (value === null) {
+        next.hooks = [];
+        continue;
+      }
+      if (!Array.isArray(value)) throw new Error("hooks must be an array.");
+      next.hooks = value.map((raw, index) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error(`hooks[${index}] must be an object.`);
+        }
+        const item = raw as Record<string, unknown>;
+        const events = [
+          "PreToolUse",
+          "PostToolUse",
+          "UserPromptSubmit",
+          "SessionStart",
+          "Stop",
+          "PreCompact",
+        ];
+        if (typeof item.event !== "string" || !events.includes(item.event)) {
+          throw new Error(`hooks[${index}].event must be one of ${events.join(", ")}.`);
+        }
+        if (typeof item.command !== "string" || item.command.trim().length === 0) {
+          throw new Error(`hooks[${index}].command must be a non-empty string.`);
+        }
+        return {
+          event: item.event as HookConfig["event"],
+          matcher: typeof item.matcher === "string" ? item.matcher : undefined,
+          command: item.command,
+          timeoutMs:
+            typeof item.timeoutMs === "number" && item.timeoutMs > 0
+              ? item.timeoutMs
+              : undefined,
+        };
+      });
+      continue;
+    }
+    if (key === "postEditChecks") {
+      if (value === null) {
+        next.postEditChecks = [];
+        continue;
+      }
+      if (!Array.isArray(value)) throw new Error("postEditChecks must be an array.");
+      next.postEditChecks = value.map((raw, index) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error(`postEditChecks[${index}] must be an object.`);
+        }
+        const item = raw as Record<string, unknown>;
+        if (typeof item.command !== "string" || item.command.trim().length === 0) {
+          throw new Error(`postEditChecks[${index}].command must be a non-empty string.`);
+        }
+        if (
+          item.globs !== undefined &&
+          (!Array.isArray(item.globs) || item.globs.some((glob) => typeof glob !== "string"))
+        ) {
+          throw new Error(`postEditChecks[${index}].globs must be an array of strings.`);
+        }
+        return {
+          name:
+            typeof item.name === "string" && item.name.trim().length > 0
+              ? item.name
+              : item.command.split(/\s+/)[0],
+          command: item.command,
+          globs:
+            item.globs === undefined ? undefined : (item.globs as string[]),
+          timeoutMs:
+            typeof item.timeoutMs === "number" && item.timeoutMs > 0
+              ? item.timeoutMs
+              : undefined,
+          failOnError: item.failOnError !== false,
+        };
+      });
+      continue;
+    }
+    if (key === "websearch") {
+      if (value === null) {
+        next.websearch = undefined;
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("websearch must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      if (
+        item.provider !== undefined &&
+        item.provider !== "brave" &&
+        item.provider !== "tavily"
+      ) {
+        throw new Error('websearch.provider must be "brave" or "tavily".');
+      }
+      next.websearch = {
+        provider: item.provider as WebsearchConfig["provider"],
+        url: typeof item.url === "string" ? item.url : undefined,
+        apiKey: typeof item.apiKey === "string" ? item.apiKey : undefined,
+      };
       continue;
     }
     if (key in next) {

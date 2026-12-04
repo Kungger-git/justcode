@@ -12,6 +12,7 @@ import {
 import path from "node:path";
 import { dataDir } from "./config.ts";
 import { sha256 } from "./audit.ts";
+import { ShadowGit } from "./shadow-git.ts";
 import type {
   Session,
   CheckpointFile,
@@ -28,6 +29,8 @@ const FILE_TOOLS = new Set(["write", "edit", "multiedit"]);
 export interface CheckpointSink {
   /** Create the automatic checkpoint for a turn, before the user message. */
   beginTurn(input: string): void;
+  /** Wait for the turn's background snapshot before mutating anything. */
+  ready?(): Promise<void>;
   /** Capture the pre-image of a file the agent is about to modify. */
   captureFile(input: string): void;
 }
@@ -66,10 +69,19 @@ interface GitSnapshot {
 }
 
 function readGitSnapshot(cwd: string): GitSnapshot {
-  const head = git(cwd, ["rev-parse", "HEAD"]);
-  if (!head) return { clean: false };
-  const status = git(cwd, ["status", "--porcelain", "--untracked-files=all"]);
-  return { head, clean: !status || status.length === 0 };
+  const output = git(cwd, ["status", "--porcelain=v2", "--branch"]);
+  if (!output) return { clean: false };
+  let head: string | undefined;
+  let clean = true;
+  for (const line of output.split("\n")) {
+    if (line.startsWith("# branch.oid ")) {
+      const value = line.slice("# branch.oid ".length).trim();
+      if (value && value !== "(initial)") head = value;
+      continue;
+    }
+    if (line.length > 0 && !line.startsWith("#")) clean = false;
+  }
+  return { head, clean };
 }
 
 function summaryFromRecord(record: CheckpointRecord): CheckpointSummary {
@@ -102,10 +114,13 @@ export class CheckpointManager implements CheckpointSink {
   private blobDir: string;
   private current: CheckpointRecord | undefined;
   private captured = new Set<string>();
+  private shadow: ShadowGit;
+  private pending?: Promise<void>;
 
   constructor(session: Session, options: CheckpointManagerOptions = {}) {
     this.session = session;
     this.root = workspaceRoot(session.cwd);
+    this.shadow = new ShadowGit(this.root);
     this.blobDir =
       options.blobDir ?? path.join(dataDir(), "checkpoints", "blobs");
   }
@@ -113,13 +128,30 @@ export class CheckpointManager implements CheckpointSink {
   setSession(session: Session): void {
     this.session = session;
     this.root = workspaceRoot(session.cwd);
+    this.shadow = new ShadowGit(this.root);
     this.current = undefined;
     this.captured.clear();
+    this.pending = undefined;
   }
 
   beginTurn(input: string): void {
     const label = input.trim().replace(/\s+/g, " ").slice(0, 80);
     this.create("auto", label, false);
+    // Snapshot the whole work tree in the background while the model request
+    // runs. Mutating tools await this before they touch a file.
+    this.pending = this.shadow
+      .snapshot()
+      .then(() => undefined)
+      .catch(() => undefined);
+  }
+
+  /** Wait for the background snapshot started by `beginTurn`. */
+  async ready(): Promise<void> {
+    try {
+      await this.pending;
+    } catch {
+      // Snapshots are best-effort.
+    }
   }
 
   manual(label = ""): CheckpointRecord {

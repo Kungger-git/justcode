@@ -33,7 +33,7 @@ function uiFor(texts: string[], toolsSeen: string[]): AgentUI {
     onText(text) {
       texts.push(text);
     },
-    onToolStart(name) {
+    onToolStart(_id, name) {
       toolsSeen.push(name);
     },
   };
@@ -330,7 +330,7 @@ test("cancelling mid-tool leaves every tool call with a result", async () => {
       config,
       ui: {
         onText() {},
-        onToolStart(name) {
+        onToolStart(_id, name) {
           if (name === "slow") controller.abort();
         },
       },

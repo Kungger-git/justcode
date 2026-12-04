@@ -1,0 +1,44 @@
+justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  ·  Fix retry backo                ● online
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ❯ The retry test in test/provider.test.ts is failing. Can you fix it?
+
+  Let me read the test and the retry helper.
+
+
+    ▸ ✓ read  1 file  ·  3ms
+    │   41  it('ho╭ models ──────────────────────────────────────────────────────────────────────────╮
+    │   42    cons│  filter  ▊                                                                       │
+    │   43    awai│   ● deepseek/deepseek-v4.1-flash-1017  Particle 1  ctx 32.0k                     │
+                  │ ▸   nvidia/nemotron-3-ultra-550b-a55b:free  Nemotron 3 Ultra  ctx 128.0k         │
+  backoff() ignore│     google/gemma-4-31b-it:free  Gemma 4 31B  ctx 128.0k                          │
+                  │     baidu/ernie-5.5-flash-preview:free  ERNIE 5.5 Flash  ctx 64.0k               │
+                  │     qwen/qwen3-coder-30b:free  Qwen3 Coder 30B  ctx 262.0k                       │
+    ▸ ✓ edit  src/│     anthropic/claude-sonnet-4.5  Claude Sonnet 4.5  ctx 200.0k                   │
+              --- │                                                                                  │
+              +++ │                                                                                  │
+              @@ -│                                                                                  │
+    118     -   co│                                                                                  │
+        118 +   co│                                                                                  │
+        119 +   co│                                                                                  │
+    │ … 5 more lin│                                                                                  │
+                  │                                                                                  │
+                  │                                                                                  │
+    ▸ ✓ bash  npm │                                                                                  │
+    │ > node --tes│                                                                                  │
+    │             │                                                                                  │
+    │ ✔ provider h│                                                                                  │
+    │ ✔ provider r│                                                                                  │
+    │ ✔ agent stre│                                                                                  │
+    │             ╰ Enter select · ↑↓ move · type to filter · Esc close ─────────────────────────────╯
+    │ … 1 more lines  (Alt+E to expand)
+
+  All three tests pass. The fix honours a server-supplied delay, capped at 30s so a bad header cannot stall the agent,
+   and keeps the exponential curve as the fallback.
+
+
+
+╭ message ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Ask anything · / commands · @ files · ! shell                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ PLAN  ready  main*  F2 · F4 · Ctrl+F                 9 msg  ↑21.9k  ↓1.3k  cache 73%  ▰▰▰▰▰▰▱▱▱▱  57%  18.4k/32.0k  $0.

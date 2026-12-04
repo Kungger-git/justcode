@@ -1,12 +1,16 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
     Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 
-use crate::app::{App, Connection, Entry, Modal, Mode, NoticeKind, ToolCard, Usage, VERSION};
+use crate::app::{
+    App, Connection, Entry, Modal, Mode, NoticeKind, Picker, PickerKind, ReasoningEntry,
+    TodoStatus, ToolCard, Usage, VERSION,
+};
+use crate::diff::{DiffKind, DiffLine};
 use crate::theme::Theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -49,10 +53,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     match app.modal.clone() {
         Some(Modal::Permission(permission)) => draw_permission(frame, app, permission),
-        Some(Modal::Models) => draw_models(frame, app),
-        Some(Modal::Sessions) => draw_sessions(frame, app),
+        Some(Modal::Picker(picker)) => draw_picker(frame, app, &picker),
         Some(Modal::Help) => draw_help(frame, app),
-        Some(Modal::Palette) => draw_palette(frame, app),
         Some(Modal::History) => draw_history(frame, app),
         None => {}
     }
@@ -60,7 +62,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
 fn composer_height(app: &App) -> u16 {
     let lines = app.composer.lines().len() as u16;
-    (lines + 2).clamp(3, 10)
+    let chips = if app.queued.is_empty() && app.steering.is_empty() && app.pastes.is_empty() {
+        0
+    } else {
+        1
+    };
+    let todos = if app.todos.is_empty() {
+        0
+    } else {
+        (app.todos.len() as u16).min(4) + 1
+    };
+    (lines + 2 + chips + todos).clamp(3, 18)
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect, rule: Rect) {
@@ -151,14 +163,12 @@ fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    if app.cache_dirty || app.cache_width != view.width {
-        app.cache = build_transcript(app, view.width);
-        app.cache_width = view.width;
-        app.cache_dirty = false;
-    }
+    ensure_cache(app, view.width, view.height as usize);
 
-    if app.cache.is_empty() {
+    if app.total_height == 0 {
         app.max_scroll = 0;
+        app.scroll = 0;
+        app.new_lines = 0;
         let hint = Paragraph::new(vec![
             Line::from(""),
             Line::from(vec![
@@ -176,6 +186,10 @@ fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
                 "  Ask for a change, or type / for commands.",
                 Style::default().fg(theme.dim),
             )),
+            Line::from(Span::styled(
+                "  Ctrl+F search · Esc Esc rewind · Alt+M mouse",
+                Style::default().fg(theme.border),
+            )),
         ])
         .style(theme.text())
         .wrap(Wrap { trim: false });
@@ -183,20 +197,50 @@ fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let paragraph = Paragraph::new(Text::from(app.cache.clone()))
-        .style(theme.text())
-        .wrap(Wrap { trim: false });
-    let total = paragraph.line_count(view.width);
+    let total = app.total_height;
     let max_scroll = total.saturating_sub(view.height as usize);
-    app.max_scroll = max_scroll.min(u16::MAX as usize) as u16;
-    let scroll = app
-        .max_scroll
-        .saturating_sub(app.scroll.min(app.max_scroll));
-    let paragraph = paragraph.scroll((scroll, 0));
-    frame.render_widget(paragraph, view);
+    app.max_scroll = max_scroll;
+    if let Some(index) = app.pending_scroll_entry.take() {
+        let start: usize = app
+            .entry_cache
+            .iter()
+            .take(index)
+            .map(|entry| entry.height)
+            .sum();
+        let target_top = start.min(max_scroll);
+        app.scroll = max_scroll - target_top;
+        app.new_lines = 0;
+    }
+    app.scroll = app.scroll.min(max_scroll);
+    let top = max_scroll - app.scroll;
+    let bottom = top + view.height as usize;
+
+    let mut visible: Vec<Line<'static>> = Vec::with_capacity(view.height as usize);
+    let mut cursor = 0usize;
+    for entry in &app.entry_cache {
+        let start = cursor;
+        let end = start + entry.height;
+        cursor = end;
+        if end <= top {
+            continue;
+        }
+        if start >= bottom {
+            break;
+        }
+        let from = top.saturating_sub(start).min(entry.height);
+        let to = entry.height.min(bottom.saturating_sub(start));
+        if from < to {
+            visible.extend(entry.lines[from..to].iter().cloned());
+        }
+    }
+
+    frame.render_widget(
+        Paragraph::new(Text::from(visible)).style(theme.text()),
+        view,
+    );
 
     if app.max_scroll > 0 {
-        let mut state = ScrollbarState::new(app.max_scroll as usize).position(scroll as usize);
+        let mut state = ScrollbarState::new(app.max_scroll).position(top);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .begin_symbol(None)
             .end_symbol(None)
@@ -215,80 +259,232 @@ fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             &mut state,
         );
     }
+
+    if app.new_lines > 0 && app.scroll > 0 {
+        draw_new_lines_pill(frame, app, view);
+    }
 }
 
-fn build_transcript(app: &App, width: u16) -> Vec<Line<'static>> {
+fn draw_new_lines_pill(frame: &mut Frame, app: &App, view: Rect) {
+    let text = format!(" ↓ {} new ", app.new_lines);
+    let width = text.chars().count() as u16;
+    if width + 2 > view.width || view.height == 0 {
+        return;
+    }
+    let area = Rect {
+        x: view.x + view.width - width - 1,
+        y: view.y + view.height - 1,
+        width,
+        height: 1,
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            text,
+            Style::default().fg(app.theme.bg).bg(app.theme.accent),
+        ))),
+        area,
+    );
+}
+
+/// Rebuild only the parts of the transcript that changed.
+fn ensure_cache(app: &mut App, width: u16, view_height: usize) {
+    if app.cache_width != width {
+        app.cache_width = width;
+        app.cache_dirty = true;
+        app.stream_dirty.clear();
+    }
+
+    if app.cache_dirty {
+        let mut rebuilt = Vec::with_capacity(app.entries.len());
+        for index in 0..app.entries.len() {
+            let lines = entry_lines(app, index, width);
+            let height = lines.len();
+            rebuilt.push(crate::app::CachedEntry { lines, height });
+        }
+        app.entry_cache = rebuilt;
+        app.total_height = app.entry_cache.iter().map(|entry| entry.height).sum();
+        app.cache_dirty = false;
+        app.stream_dirty.clear();
+        app.spinner_dirty = false;
+        let max_scroll = app.total_height.saturating_sub(view_height);
+        app.max_scroll = max_scroll;
+        app.scroll = app.scroll.min(max_scroll);
+        if app.scroll == 0 {
+            app.new_lines = 0;
+        }
+        return;
+    }
+
+    let dirty = std::mem::take(&mut app.stream_dirty);
+    if !dirty.is_empty() {
+        let old_total = app.total_height;
+        for index in dirty {
+            if index >= app.entries.len() {
+                continue;
+            }
+            let old_height = app
+                .entry_cache
+                .get(index)
+                .map(|entry| entry.height)
+                .unwrap_or(0);
+            let lines = entry_lines(app, index, width);
+            let height = lines.len();
+            if index >= app.entry_cache.len() {
+                app.entry_cache
+                    .resize(index + 1, crate::app::CachedEntry::default());
+            }
+            app.entry_cache[index] = crate::app::CachedEntry { lines, height };
+            app.total_height = app.total_height.saturating_sub(old_height) + height;
+        }
+        let max_scroll = app.total_height.saturating_sub(view_height);
+        app.max_scroll = max_scroll;
+        if app.scroll > 0 {
+            let delta = app.total_height.saturating_sub(old_total);
+            app.scroll = (app.scroll + delta).min(max_scroll);
+            app.new_lines += delta;
+        } else {
+            app.scroll = 0;
+            app.new_lines = 0;
+        }
+    }
+
+    if app.spinner_dirty {
+        app.spinner_dirty = false;
+        for index in 0..app.entries.len() {
+            let running = matches!(&app.entries[index], Entry::Tool(card) if card.is_running());
+            if !running || index >= app.entry_cache.len() {
+                continue;
+            }
+            let old_height = app.entry_cache[index].height;
+            let lines = entry_lines(app, index, width);
+            let height = lines.len();
+            app.entry_cache[index] = crate::app::CachedEntry { lines, height };
+            app.total_height = app.total_height.saturating_sub(old_height) + height;
+        }
+        let max_scroll = app.total_height.saturating_sub(view_height);
+        app.max_scroll = max_scroll;
+        app.scroll = app.scroll.min(max_scroll);
+    }
+}
+
+fn entry_lines(app: &App, index: usize, width: u16) -> Vec<Line<'static>> {
     let theme = app.theme;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let last_index = app.entries.len().saturating_sub(1);
-
-    for (index, entry) in app.entries.iter().enumerate() {
-        match entry {
-            Entry::User(text) => {
-                lines.push(Line::from(""));
-                push_prefixed(&mut lines, "❯ ", theme.user, text, theme.fg, true);
-                lines.push(Line::from(""));
-            }
-            Entry::Assistant(text) => {
-                let options = theme.markdown_options().table_width(width.max(20));
-                let rendered = tui_markdown::from_str_with_options(text, &options);
-                let mut owned: Vec<Line<'static>> =
-                    rendered.lines.into_iter().map(owned_line).collect();
-                if app.busy && index == last_index {
-                    if let Some(last) = owned.last_mut() {
-                        last.spans
-                            .push(Span::styled("▊", Style::default().fg(theme.accent)));
-                    } else {
-                        owned.push(Line::from(Span::styled(
-                            "▊",
-                            Style::default().fg(theme.accent),
-                        )));
-                    }
+    match &app.entries[index] {
+        Entry::User(text) => {
+            lines.push(Line::from(""));
+            push_prefixed_wrapped(&mut lines, "❯ ", theme.user, text, theme.fg, true, width);
+            lines.push(Line::from(""));
+        }
+        Entry::Assistant(text) => {
+            let options = theme.markdown_options().table_width(width.max(20));
+            let rendered = tui_markdown::from_str_with_options(text, &options);
+            let mut owned: Vec<Line<'static>> =
+                rendered.lines.into_iter().map(owned_line).collect();
+            if app.busy && index == last_index {
+                if let Some(last) = owned.last_mut() {
+                    last.spans
+                        .push(Span::styled("▊", Style::default().fg(theme.accent)));
+                } else {
+                    owned.push(Line::from(Span::styled(
+                        "▊",
+                        Style::default().fg(theme.accent),
+                    )));
                 }
-                lines.extend(owned);
-                lines.push(Line::from(""));
             }
-            Entry::Reasoning(text) => {
-                if !app.reasoning {
-                    continue;
-                }
-                push_prefixed(
-                    &mut lines,
-                    "· ",
-                    theme.reasoning,
-                    text,
-                    theme.reasoning,
-                    false,
-                );
-                lines.push(Line::from(""));
+            for line in owned {
+                lines.extend(wrap_line(line, width as usize, 0));
             }
-            Entry::Tool(card) => {
-                lines.push(Line::from(""));
-                push_tool(&mut lines, card, app, theme);
-                lines.push(Line::from(""));
-            }
-            Entry::Notice { kind, text } => {
-                let (icon, color) = match kind {
-                    NoticeKind::Info => ("·", theme.dim),
-                    NoticeKind::Success => ("✓", theme.success),
-                    NoticeKind::Warn => ("!", theme.warn),
-                    NoticeKind::Error => ("✗", theme.error),
-                };
-                push_prefixed(&mut lines, &format!("{icon} "), color, text, color, false);
-            }
+            lines.push(Line::from(""));
+        }
+        Entry::Reasoning(reasoning) => {
+            push_reasoning(&mut lines, reasoning, app, width);
+        }
+        Entry::Tool(card) => {
+            lines.push(Line::from(""));
+            push_tool_wrapped(&mut lines, card, app, theme, width, index);
+            lines.push(Line::from(""));
+        }
+        Entry::Notice { kind, text } => {
+            let (icon, color) = match kind {
+                NoticeKind::Info => ("·", theme.dim),
+                NoticeKind::Success => ("✓", theme.success),
+                NoticeKind::Warn => ("!", theme.warn),
+                NoticeKind::Error => ("✗", theme.error),
+            };
+            push_prefixed_wrapped(
+                &mut lines,
+                &format!("{icon} "),
+                color,
+                text,
+                color,
+                false,
+                width,
+            );
         }
     }
     lines
 }
 
-fn push_prefixed(
+/// A collapsed reasoning block only shows `Thought for Ns`; expanded blocks
+/// show the full trace.
+fn push_reasoning(
+    lines: &mut Vec<Line<'static>>,
+    reasoning: &ReasoningEntry,
+    app: &App,
+    width: u16,
+) {
+    let theme = app.theme;
+    let running = reasoning.duration_ms.is_none();
+    let header = if running {
+        "Thinking…".to_string()
+    } else {
+        format!(
+            "Thought for {}",
+            format_duration(reasoning.duration_ms.unwrap_or(0))
+        )
+    };
+    let mut spans = vec![
+        Span::styled("· ", Style::default().fg(theme.reasoning)),
+        Span::styled(
+            header,
+            Style::default()
+                .fg(theme.reasoning)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if !running && !app.reasoning {
+        spans.push(Span::styled(
+            "  (Alt+Y to show)",
+            Style::default().fg(theme.border),
+        ));
+    }
+    lines.extend(wrap_line(Line::from(spans), width as usize, 2));
+    if app.reasoning && !reasoning.text.is_empty() {
+        push_prefixed_wrapped(
+            lines,
+            "  ",
+            theme.reasoning,
+            &reasoning.text,
+            theme.reasoning,
+            false,
+            width,
+        );
+    }
+}
+
+fn push_prefixed_wrapped(
     lines: &mut Vec<Line<'static>>,
     prefix: &str,
-    prefix_color: ratatui::style::Color,
+    prefix_color: Color,
     text: &str,
-    body: ratatui::style::Color,
+    body: Color,
     bold_first: bool,
+    width: u16,
 ) {
+    let hanging = prefix.chars().count();
     if text.is_empty() {
         lines.push(Line::from(Span::styled(
             prefix.to_string(),
@@ -300,7 +496,7 @@ fn push_prefixed(
         let marker = if index == 0 {
             prefix.to_string()
         } else {
-            " ".repeat(prefix.chars().count())
+            " ".repeat(hanging)
         };
         let mut spans = vec![Span::styled(marker, Style::default().fg(prefix_color))];
         let mut style = Style::default().fg(body);
@@ -308,12 +504,20 @@ fn push_prefixed(
             style = style.add_modifier(Modifier::BOLD);
         }
         spans.push(Span::styled(raw.to_string(), style));
-        lines.push(Line::from(spans));
+        lines.extend(wrap_line(Line::from(spans), width as usize, hanging));
     }
 }
 
-fn push_tool(lines: &mut Vec<Line<'static>>, card: &ToolCard, app: &App, theme: Theme) {
-    let (icon, color) = if card.output.is_none() {
+fn push_tool_wrapped(
+    lines: &mut Vec<Line<'static>>,
+    card: &ToolCard,
+    app: &App,
+    theme: Theme,
+    width: u16,
+    index: usize,
+) {
+    let focused = app.focused_tool == Some(index);
+    let (icon, color) = if card.is_running() {
         (spinner(app.spinner), theme.accent)
     } else if card.is_error {
         ("✗", theme.error)
@@ -321,86 +525,309 @@ fn push_tool(lines: &mut Vec<Line<'static>>, card: &ToolCard, app: &App, theme: 
         ("✓", theme.success)
     };
     let arrow = if card.expanded { "▾" } else { "▸" };
-    let mut title = vec![
-        Span::styled(format!("{arrow} "), Style::default().fg(theme.dim)),
-        Span::styled(format!("{icon} "), Style::default().fg(color)),
-        Span::styled(
-            card.name.clone(),
-            Style::default().fg(theme.tool).add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if !card.summary.is_empty() {
+    let mut title = vec![Span::styled(
+        format!("{} ", if focused { "▶" } else { " " }),
+        Style::default().fg(if focused {
+            theme.border_focus
+        } else {
+            theme.bg
+        }),
+    )];
+    title.push(Span::styled(
+        format!("{arrow} "),
+        Style::default().fg(theme.dim),
+    ));
+    title.push(Span::styled(format!("{icon} "), Style::default().fg(color)));
+    title.push(Span::styled(
+        card.name.clone(),
+        Style::default().fg(theme.tool).add_modifier(Modifier::BOLD),
+    ));
+    if card.calls.len() > 1 {
+        title.push(Span::styled(
+            format!("  ×{}", card.calls.len()),
+            Style::default().fg(theme.accent2),
+        ));
+    } else if !card.summary.is_empty() {
         title.push(Span::styled(
             format!("  {}", first_line(&card.summary, 100)),
             Style::default().fg(theme.dim),
         ));
     }
-    if card.output.is_some() && card.duration_ms > 0 {
+    if card.is_running() {
+        title.push(Span::styled(
+            format!("  ·  {}", format_duration(card.elapsed_ms())),
+            Style::default().fg(theme.dim),
+        ));
+    } else if card.duration_ms > 0 {
         title.push(Span::styled(
             format!("  ·  {}", format_duration(card.duration_ms)),
             Style::default().fg(theme.dim),
         ));
     }
-    lines.push(Line::from(title));
+    if focused {
+        title.push(Span::styled(
+            "  ·  Alt+E expand / Alt+C copy / Alt+O pager",
+            Style::default().fg(theme.border),
+        ));
+    }
+    lines.extend(wrap_line(Line::from(title), width as usize, 0));
 
-    if let Some(output) = &card.output {
-        let limit = if card.expanded { 160 } else { 8 };
-        let diff_output = matches!(card.name.as_str(), "edit" | "multiedit");
-        let mut rendered = 0usize;
-        for raw in output.lines() {
-            if rendered >= limit {
-                break;
-            }
-            let style = if diff_output {
-                diff_style(raw, theme)
+    if card.calls.len() > 1 {
+        for call in &card.calls {
+            let running = call.output.is_none();
+            let icon = if running {
+                spinner(app.spinner)
+            } else if call.is_error {
+                "✗"
             } else {
-                None
+                "✓"
             };
-            if let Some(style) = style {
-                let text = replace_tabs(raw);
-                lines.push(Line::from(vec![
-                    Span::styled("  │ ", Style::default().fg(theme.border)),
-                    Span::styled(text, style),
-                ]));
+            let color = if running {
+                theme.accent
+            } else if call.is_error {
+                theme.error
             } else {
-                let text = replace_tabs(raw);
-                let color = if card.is_error { theme.error } else { theme.fg };
-                lines.push(Line::from(vec![
-                    Span::styled("  │ ", Style::default().fg(theme.border)),
-                    Span::styled(text, Style::default().fg(color)),
-                ]));
-            }
-            rendered += 1;
-        }
-        let total = output.lines().count();
-        if total > rendered {
-            lines.push(Line::from(vec![
-                Span::styled("  │ ", Style::default().fg(theme.border)),
+                theme.success
+            };
+            let line = Line::from(vec![
+                Span::styled("  ├ ", Style::default().fg(theme.border)),
+                Span::styled(format!("{icon} "), Style::default().fg(color)),
                 Span::styled(
-                    format!("… {} more lines  (Ctrl+E to expand)", total - rendered),
+                    first_line(&call.summary, 100),
+                    Style::default().fg(theme.fg),
+                ),
+            ]);
+            lines.extend(wrap_line(line, width as usize, 4));
+        }
+        if !card.expanded {
+            let hint = if card.is_running() {
+                "reading in parallel…"
+            } else {
+                "collapsed · Alt+E to expand"
+            };
+            let line = Line::from(vec![
+                Span::styled("  └ ", Style::default().fg(theme.border)),
+                Span::styled(
+                    hint.to_string(),
                     Style::default()
                         .fg(theme.dim)
                         .add_modifier(Modifier::ITALIC),
                 ),
-            ]));
+            ]);
+            lines.extend(wrap_line(line, width as usize, 4));
+            return;
         }
+        for call in &card.calls {
+            if let Some(output) = &call.output {
+                push_tool_output(lines, output, card, theme, width, true);
+            }
+        }
+        return;
+    }
+
+    if !card.expanded && card.output.is_some() {
+        if let Some(output) = &card.output {
+            push_tool_output(lines, output, card, theme, width, false);
+        }
+        return;
+    }
+
+    if let Some(output) = &card.output {
+        push_tool_output(lines, output, card, theme, width, true);
     }
 }
 
-fn diff_style(raw: &str, theme: Theme) -> Option<Style> {
-    let first = raw.chars().next()?;
-    match first {
-        '+' => Some(Style::default().fg(theme.success)),
-        '-' => Some(Style::default().fg(theme.error)),
-        '@' => Some(Style::default().fg(theme.accent2)),
-        '\\' => Some(Style::default().fg(theme.dim)),
-        _ if raw.starts_with("diff ") => Some(
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        _ => None,
+/// Render tool output. Diffs get line numbers and word highlights; ordinary
+/// output is simply clipped and wrapped.
+fn push_tool_output(
+    lines: &mut Vec<Line<'static>>,
+    output: &str,
+    card: &ToolCard,
+    theme: Theme,
+    width: u16,
+    expanded: bool,
+) {
+    let limit = if expanded { 400 } else { 6 };
+    if crate::diff::looks_like_diff(output) {
+        let parsed = crate::diff::parse(output);
+        let number_width = parsed
+            .iter()
+            .filter_map(|line| line.new_no.or(line.old_no))
+            .max()
+            .unwrap_or(0)
+            .to_string()
+            .len()
+            .max(2);
+        for line in parsed.iter().take(limit) {
+            push_diff_line(lines, line, theme, width, number_width);
+        }
+        if parsed.len() > limit {
+            push_more(lines, parsed.len() - limit, width, theme);
+        }
+        return;
     }
+
+    let mut rendered = 0usize;
+    for raw in output.lines() {
+        if rendered >= limit {
+            break;
+        }
+        let color = if card.is_error { theme.error } else { theme.fg };
+        let line = Line::from(vec![
+            Span::styled("  │ ", Style::default().fg(theme.border)),
+            Span::styled(replace_tabs(raw), Style::default().fg(color)),
+        ]);
+        lines.extend(wrap_line(line, width as usize, 4));
+        rendered += 1;
+    }
+    let total = output.lines().count();
+    if total > rendered {
+        push_more(lines, total - rendered, width, theme);
+    }
+}
+
+fn push_more(lines: &mut Vec<Line<'static>>, remaining: usize, width: u16, theme: Theme) {
+    let line = Line::from(vec![
+        Span::styled("  │ ", Style::default().fg(theme.border)),
+        Span::styled(
+            format!("… {remaining} more lines  (Alt+E to expand)"),
+            Style::default()
+                .fg(theme.dim)
+                .add_modifier(Modifier::ITALIC),
+        ),
+    ]);
+    lines.extend(wrap_line(line, width as usize, 4));
+}
+
+fn push_diff_line(
+    lines: &mut Vec<Line<'static>>,
+    line: &DiffLine,
+    theme: Theme,
+    width: u16,
+    number_width: usize,
+) {
+    let (color, marker) = match line.kind {
+        DiffKind::Add => (theme.success, '+'),
+        DiffKind::Remove => (theme.error, '-'),
+        DiffKind::Hunk => (theme.accent2, ' '),
+        DiffKind::Header => (theme.accent, ' '),
+        DiffKind::Context => (theme.dim, ' '),
+    };
+    let old = line
+        .old_no
+        .map(|number| format!("{number:>number_width$}"))
+        .unwrap_or_else(|| " ".repeat(number_width));
+    let new = line
+        .new_no
+        .map(|number| format!("{number:>number_width$}"))
+        .unwrap_or_else(|| " ".repeat(number_width));
+    let mut spans = vec![
+        Span::styled("  ", Style::default()),
+        Span::styled(format!("{old} {new} "), Style::default().fg(theme.border)),
+        Span::styled(
+            format!("{marker} "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    spans.extend(highlight_spans(&line.text, line.highlights(), color, theme));
+    lines.extend(wrap_line(
+        Line::from(spans),
+        width as usize,
+        4 + number_width * 2,
+    ));
+}
+
+/// Split `text` into spans so changed character ranges stand out.
+fn highlight_spans(
+    text: &str,
+    highlights: &[(usize, usize)],
+    color: Color,
+    theme: Theme,
+) -> Vec<Span<'static>> {
+    let base = Style::default().fg(color);
+    if highlights.is_empty() {
+        return vec![Span::styled(replace_tabs(text), base)];
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut spans = Vec::new();
+    let mut cursor = 0usize;
+    for (start, end) in highlights {
+        let start = (*start).min(chars.len());
+        let end = (*end).min(chars.len());
+        if start > cursor {
+            spans.push(Span::styled(
+                chars[cursor..start].iter().collect::<String>(),
+                base,
+            ));
+        }
+        if end > start {
+            spans.push(Span::styled(
+                chars[start..end].iter().collect::<String>(),
+                base.bg(theme.selection).add_modifier(Modifier::BOLD),
+            ));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < chars.len() {
+        spans.push(Span::styled(
+            chars[cursor..].iter().collect::<String>(),
+            base,
+        ));
+    }
+    spans
+}
+
+/// Split one styled line into display-width-sized chunks, preserving styles.
+fn wrap_line(line: Line<'static>, width: usize, hanging: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let hanging = hanging.min(width.saturating_sub(1));
+    let style = line.style;
+    let alignment = line.alignment;
+    let mut result: Vec<Line<'static>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut current_width = 0usize;
+    let mut avail = width;
+
+    for span in line.spans {
+        let span_style = span.style;
+        let text = span.content.into_owned();
+        let mut chunk = String::new();
+        for ch in text.chars() {
+            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if w == 0 {
+                chunk.push(ch);
+                continue;
+            }
+            if current_width + w > avail {
+                if !chunk.is_empty() {
+                    current.push(Span::styled(std::mem::take(&mut chunk), span_style));
+                }
+                let mut finished = Line::from(std::mem::take(&mut current));
+                finished.style = style;
+                finished.alignment = alignment;
+                result.push(finished);
+                avail = width.saturating_sub(hanging).max(1);
+                current_width = 0;
+                if hanging > 0 {
+                    current.push(Span::raw(" ".repeat(hanging)));
+                    current_width = hanging;
+                }
+            }
+            chunk.push(ch);
+            current_width += w;
+        }
+        if !chunk.is_empty() {
+            current.push(Span::styled(chunk, span_style));
+        }
+    }
+
+    if !current.is_empty() || result.is_empty() {
+        let mut finished = Line::from(current);
+        finished.style = style;
+        finished.alignment = alignment;
+        result.push(finished);
+    }
+    result
 }
 
 fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -411,6 +838,31 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         theme.border
     };
+
+    let todo_rows = if app.todos.is_empty() {
+        0
+    } else {
+        app.todos.len().min(4) as u16 + 1
+    };
+    let chip_rows = if app.queued.is_empty() && app.steering.is_empty() && app.pastes.is_empty() {
+        0
+    } else {
+        1
+    };
+    let chunks = Layout::vertical([
+        Constraint::Length(todo_rows),
+        Constraint::Length(chip_rows),
+        Constraint::Min(3),
+    ])
+    .split(area);
+    if todo_rows > 0 {
+        draw_todos(frame, app, chunks[0]);
+    }
+    if chip_rows > 0 {
+        draw_queue_chips(frame, app, chunks[1]);
+    }
+    let view = chunks[2];
+
     let title = if app.busy { " working " } else { " message " };
     app.composer.set_block(
         Block::bordered()
@@ -427,8 +879,78 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         } else {
             theme.dim
         }));
-    let view = area;
     frame.render_widget(&app.composer, view);
+}
+
+fn draw_todos(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = app.theme;
+    if area.height == 0 {
+        return;
+    }
+    let mut lines = vec![Line::from(Span::styled(
+        " todos",
+        Style::default()
+            .fg(theme.accent2)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    for todo in app.todos.iter().take(4) {
+        let (icon, color) = match todo.status {
+            TodoStatus::Done => ("[x]", theme.success),
+            TodoStatus::InProgress => ("[>]", theme.warn),
+            TodoStatus::Pending => ("[ ]", theme.dim),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {icon} "), Style::default().fg(color)),
+            Span::styled(
+                first_line(&todo.text, 100),
+                Style::default().fg(if todo.status == TodoStatus::Done {
+                    theme.dim
+                } else {
+                    theme.fg
+                }),
+            ),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines).style(theme.text()), area);
+}
+
+/// One-line chips for queued messages, steering nudges, and pasted text.
+fn draw_queue_chips(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = app.theme;
+    if area.height == 0 {
+        return;
+    }
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut append = |label: &str, text: &str, bg: Color| {
+        let short: String = text.chars().take(24).collect();
+        let suffix = if text.chars().count() > 24 { "…" } else { "" };
+        spans.push(Span::styled(
+            format!(" {label} "),
+            Style::default()
+                .fg(theme.bg)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {short}{suffix} "),
+            Style::default().fg(theme.fg).bg(theme.panel),
+        ));
+        spans.push(Span::raw(" "));
+    };
+    for text in app.steering.iter().take(2) {
+        append("steer", text, theme.accent2);
+    }
+    for text in app.queued.iter().take(2) {
+        append("queued", text, theme.warn);
+    }
+    for paste in app.pastes.iter().take(2) {
+        append(
+            &format!("paste #{}", paste.id),
+            &format!("{} lines", paste.lines),
+            theme.accent,
+        );
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
@@ -445,9 +967,8 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Plan => theme.warn,
         Mode::Build => theme.success,
     };
-    let mode_label = format!(" {} ", app.mode.label());
     left.push(Span::styled(
-        mode_label,
+        format!(" {} ", app.mode.label()),
         Style::default()
             .fg(theme.bg)
             .bg(mode_color)
@@ -479,6 +1000,8 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         left.push(Span::raw(" "));
     }
     if app.busy {
+        let elapsed = format!("{:.1}s", app.elapsed().as_secs_f64());
+        let rate = app.tokens_per_second();
         left.push(Span::styled(
             format!("{} ", spinner(app.spinner)),
             Style::default().fg(theme.accent),
@@ -491,6 +1014,16 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             },
             Style::default().fg(theme.fg),
         ));
+        left.push(Span::styled(
+            format!("  {elapsed}"),
+            Style::default().fg(theme.dim),
+        ));
+        if rate > 0.0 {
+            left.push(Span::styled(
+                format!("  {rate:.0} tok/s"),
+                Style::default().fg(theme.accent2),
+            ));
+        }
     } else if !app.status.is_empty() {
         left.push(Span::styled(
             app.status.clone(),
@@ -515,10 +1048,23 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     }
     if !app.busy {
         left.push(Span::styled(
-            "  Ctrl+K · Ctrl+R · Ctrl+G",
+            "  F2 · F4 · Ctrl+F",
             Style::default().fg(theme.border),
         ));
     }
+
+    if let Some(search) = &app.search {
+        left.push(Span::styled(
+            format!(
+                "  /{}  {}/{}",
+                search.query,
+                search.current.saturating_add(1).min(search.matches.len()),
+                search.matches.len()
+            ),
+            Style::default().fg(theme.warn),
+        ));
+    }
+
     frame.render_widget(
         Paragraph::new(Line::from(left)).style(theme.text()),
         chunks[0],
@@ -549,6 +1095,13 @@ fn usage_line(usage: &Usage, theme: Theme) -> Vec<Span<'static>> {
                 short_tokens(usage.output_tokens)
             ),
             Style::default().fg(theme.dim),
+        ));
+    }
+    if usage.cached_tokens > 0 {
+        let percent = usage.cache_hit.unwrap_or(0.0) * 100.0;
+        spans.push(Span::styled(
+            format!("cache {:.0}%  ", percent.clamp(0.0, 100.0)),
+            Style::default().fg(theme.success),
         ));
     }
     if usage.context_window > 0 {
@@ -711,7 +1264,6 @@ fn draw_mention_popup(frame: &mut Frame, app: &App, area: Rect) {
 
 fn modal_area(frame: &Frame, width: u16, height: u16) -> Rect {
     let area = frame.area();
-    // Stay below the header and above the composer/status bar.
     let available = Rect {
         x: area.x,
         y: area.y.saturating_add(2),
@@ -800,15 +1352,31 @@ fn draw_permission(frame: &mut Frame, app: &App, permission: crate::app::Permiss
             String::from("(no preview available)")
         }
     });
-    let diff_preview = matches!(permission.tool.as_str(), "edit" | "multiedit" | "write");
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for raw in preview.lines().take(400) {
-        let style = if diff_preview {
-            diff_style(raw, theme).unwrap_or(Style::default().fg(theme.fg))
-        } else {
-            Style::default().fg(theme.fg)
-        };
-        lines.push(Line::from(Span::styled(replace_tabs(raw), style)));
+    if crate::diff::looks_like_diff(&preview) {
+        let parsed = crate::diff::parse(&preview);
+        for line in parsed.iter().take(400) {
+            let (color, marker) = match line.kind {
+                DiffKind::Add => (theme.success, '+'),
+                DiffKind::Remove => (theme.error, '-'),
+                DiffKind::Hunk => (theme.accent2, ' '),
+                DiffKind::Header => (theme.accent, ' '),
+                DiffKind::Context => (theme.dim, ' '),
+            };
+            let mut spans = vec![Span::styled(
+                format!("{marker} "),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            )];
+            spans.extend(highlight_spans(&line.text, line.highlights(), color, theme));
+            lines.push(Line::from(spans));
+        }
+    } else {
+        for raw in preview.lines().take(400) {
+            lines.push(Line::from(Span::styled(
+                replace_tabs(raw),
+                Style::default().fg(theme.fg),
+            )));
+        }
     }
     frame.render_widget(Paragraph::new(lines).style(theme.text()), preview_inner);
 
@@ -842,105 +1410,32 @@ fn draw_permission(frame: &mut Frame, app: &App, permission: crate::app::Permiss
     frame.render_widget(Paragraph::new(Line::from(keys)), chunks[2]);
 }
 
-fn draw_models(frame: &mut Frame, app: &App) {
+fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
     let theme = app.theme;
-    let area = modal_area(frame, 74, 22);
-    frame.render_widget(Clear, area);
-    let block = modal_block(theme, "models", "Enter select · ↑↓ move · Esc close");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if app.models.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "  No models available.",
-                Style::default().fg(theme.dim),
-            ))),
-            inner,
-        );
-        return;
-    }
-
-    let height = inner.height as usize;
-    let start = if app.model_index >= height {
-        app.model_index + 1 - height
-    } else {
-        0
-    };
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, model) in app.models.iter().enumerate().skip(start).take(height) {
-        let selected = index == app.model_index;
-        let current = model.id == app.model;
-        let marker = if current { "●" } else { " " };
-        let style = if selected {
-            Style::default().fg(theme.bg).bg(theme.accent)
-        } else if current {
-            Style::default().fg(theme.accent)
-        } else {
-            Style::default().fg(theme.fg)
-        };
-        let mut spans = vec![
-            Span::styled(format!(" {marker} "), style),
-            Span::styled(model.id.clone(), style.add_modifier(Modifier::BOLD)),
-        ];
-        if let Some(name) = &model.name {
-            spans.push(Span::styled(
-                format!("  {name}"),
-                if selected {
-                    Style::default().fg(theme.bg).bg(theme.accent)
-                } else {
-                    Style::default().fg(theme.dim)
-                },
-            ));
-        }
-        if let Some(context) = model.context {
-            spans.push(Span::styled(
-                format!("  ctx {}", short_tokens(context)),
-                if selected {
-                    Style::default().fg(theme.bg).bg(theme.accent)
-                } else {
-                    Style::default().fg(theme.dim)
-                },
-            ));
-        }
-        lines.push(Line::from(spans));
-    }
-    frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
-}
-
-fn window_start(index: usize, visible: usize) -> usize {
-    if visible == 0 || index < visible {
-        0
-    } else {
-        index + 1 - visible
-    }
-}
-
-fn draw_sessions(frame: &mut Frame, app: &App) {
-    let theme = app.theme;
+    let title = picker.title.clone();
     let area = modal_area(frame, 84, 24);
     frame.render_widget(Clear, area);
-    let block = modal_block(theme, "sessions", "Enter resume · ↑↓ move · Esc close");
+    let block = modal_block(theme, &title, &picker.footer());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if app.sessions.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "  No saved sessions yet.",
-                Style::default().fg(theme.dim),
-            ))),
-            inner,
-        );
-        return;
+    let filtered = picker.filtered();
+    let mut lines: Vec<Line<'static>> = vec![Line::from(vec![
+        Span::styled("  filter  ", Style::default().fg(theme.dim)),
+        Span::styled(picker.query.clone(), Style::default().fg(theme.accent)),
+        Span::styled("▊", Style::default().fg(theme.accent)),
+    ])];
+    if filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  No matches.",
+            Style::default().fg(theme.dim),
+        )));
     }
-
-    // Each session occupies a title row plus a details row.
-    let height = (inner.height as usize / 2).max(1);
-    let start = window_start(app.session_index, height);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, session) in app.sessions.iter().enumerate().skip(start).take(height) {
-        let selected = index == app.session_index;
+    let max_items = inner.height.saturating_sub(2) as usize;
+    let start = window_start(picker.selected, max_items);
+    for (position, index) in filtered.iter().enumerate().skip(start).take(max_items) {
+        let item = &picker.items[*index];
+        let selected = position == picker.selected.min(filtered.len().saturating_sub(1));
         let style = if selected {
             Style::default().fg(theme.bg).bg(theme.accent)
         } else {
@@ -951,27 +1446,27 @@ fn draw_sessions(frame: &mut Frame, app: &App) {
         } else {
             Style::default().fg(theme.dim)
         };
-        let title = if session.title.trim().is_empty() {
-            "(untitled)".to_string()
-        } else {
-            session.title.clone()
-        };
-        let when = chrono::DateTime::from_timestamp_millis(session.updated_at as i64)
-            .map(|time| time.format("%b %d %H:%M").to_string())
-            .unwrap_or_default();
-        lines.push(Line::from(vec![
+        let marker = if item.current { "●" } else { " " };
+        let mut spans = vec![
             Span::styled(if selected { " ▸ " } else { "   " }, style),
-            Span::styled(first_line(&title, 50), style.add_modifier(Modifier::BOLD)),
-            Span::styled(format!("   {when}"), dim),
-            Span::styled(format!("   {}", session.model), dim),
-        ]));
-        lines.push(Line::from(vec![
-            Span::styled("     ", Style::default()),
-            Span::styled(
-                format!("{}  {}", session.id, first_line(&session.cwd, 60)),
+            Span::styled(format!("{marker} "), dim),
+            Span::styled(item.label.clone(), style.add_modifier(Modifier::BOLD)),
+        ];
+        if !item.description.is_empty() {
+            spans.push(Span::styled(
+                format!("  {}", first_line(&item.description, 50)),
                 dim,
-            ),
-        ]));
+            ));
+        }
+        if !item.meta.is_empty() {
+            spans.push(Span::styled(format!("  {}", item.meta), dim));
+        }
+        if let Some(extra) = &item.extra
+            && picker.kind == PickerKind::Sessions
+        {
+            spans.push(Span::styled(format!("  [{extra}]"), dim));
+        }
+        lines.push(Line::from(spans));
     }
     frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
 }
@@ -991,7 +1486,10 @@ fn draw_history(frame: &mut Frame, app: &App) {
     let matches = app.history_matches();
     let mut lines: Vec<Line<'static>> = vec![Line::from(vec![
         Span::styled("  search  ", Style::default().fg(theme.dim)),
-        Span::styled(app.history_query.clone(), Style::default().fg(theme.accent)),
+        Span::styled(
+            app.history_query().to_string(),
+            Style::default().fg(theme.accent),
+        ),
         Span::styled("▊", Style::default().fg(theme.accent)),
     ])];
     if matches.is_empty() {
@@ -1001,11 +1499,7 @@ fn draw_history(frame: &mut Frame, app: &App) {
         )));
     }
     let max_items = inner.height.saturating_sub(2) as usize;
-    let start = if app.history_index >= max_items {
-        app.history_index + 1 - max_items
-    } else {
-        0
-    };
+    let start = window_start(app.history_index, max_items);
     for (position, index) in matches.iter().enumerate().skip(start).take(max_items) {
         let Some(text) = app.history.get(*index) else {
             continue;
@@ -1024,50 +1518,9 @@ fn draw_history(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
 }
 
-fn draw_palette(frame: &mut Frame, app: &App) {
-    let theme = app.theme;
-    let commands = app.all_commands();
-    let height = (commands.len() as u16 + 2).min(30);
-    let area = modal_area(frame, 76, height);
-    frame.render_widget(Clear, area);
-    let block = modal_block(theme, "commands", "Enter run · ↑↓ move · Esc close");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let height = inner.height as usize;
-    let start = window_start(app.palette_index, height);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, item) in commands.iter().enumerate().skip(start).take(height) {
-        let selected = index == app.palette_index;
-        let style = if selected {
-            Style::default().fg(theme.bg).bg(theme.accent)
-        } else {
-            Style::default().fg(theme.fg)
-        };
-        let dim = if selected {
-            Style::default().fg(theme.bg).bg(theme.accent)
-        } else {
-            Style::default().fg(theme.dim)
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(" {:<18} ", item.name),
-                style.add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(item.description.clone(), dim),
-        ]));
-    }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(theme.text())
-            .wrap(Wrap { trim: false }),
-        inner,
-    );
-}
-
 fn draw_help(frame: &mut Frame, app: &App) {
     let theme = app.theme;
-    let area = modal_area(frame, 82, 36);
+    let area = modal_area(frame, 82, 38);
     frame.render_widget(Clear, area);
     let block = modal_block(theme, "help", "Esc close");
     let inner = block.inner(area);
@@ -1088,26 +1541,108 @@ fn draw_help(frame: &mut Frame, app: &App) {
             Span::styled(description.to_string(), Style::default().fg(theme.fg)),
         ]));
     };
+    let binding = |action: crate::app::BindingAction| {
+        let chords = app.keybindings.chords(action);
+        if chords.is_empty() {
+            "(unbound)".to_string()
+        } else {
+            chords.join(" / ")
+        }
+    };
 
-    section(&mut lines, "Keys");
-    key(&mut lines, "Enter", "send the message");
-    key(&mut lines, "Alt+Enter / Ctrl+J", "insert a newline");
+    section(&mut lines, "Composer");
+    key(&mut lines, "Enter", "send; queue while a turn is running");
+    key(&mut lines, "Shift+Enter", "insert a newline");
+    key(&mut lines, "Alt+Enter", "steer the running turn");
     key(&mut lines, "Esc", "cancel the current request");
+    key(&mut lines, "Esc Esc", "open the rewind picker");
     key(&mut lines, "Ctrl+C", "cancel, clear, or quit");
-    key(&mut lines, "Ctrl+Q", "quit justcode");
-    key(&mut lines, "Ctrl+K", "command palette");
-    key(&mut lines, "Ctrl+O / Ctrl+S", "models / sessions");
-    key(&mut lines, "Ctrl+R", "search prompt history");
-    key(&mut lines, "Ctrl+G", "edit the prompt in $EDITOR");
     key(&mut lines, "Shift+Tab", "toggle plan / build mode");
-    key(&mut lines, "Ctrl+P", "toggle plan / build mode");
-    key(&mut lines, "Ctrl+Y", "toggle reasoning display");
-    key(&mut lines, "Ctrl+T", "cycle colour theme");
-    key(&mut lines, "Ctrl+L", "clear the transcript");
-    key(&mut lines, "Ctrl+E", "expand the most recent tool output");
     key(&mut lines, "PageUp / PageDown", "scroll the transcript");
     lines.push(Line::from(""));
-    section(&mut lines, "Composer");
+    section(&mut lines, "Keys");
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::Quit),
+        "quit",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::Palette),
+        "command palette",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::Models),
+        "model picker",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::Sessions),
+        "session picker (Ctrl+F forks)",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::Search),
+        "search the transcript",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::History),
+        "search prompt history",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::ToggleReasoning),
+        "show / hide reasoning",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::CycleTheme),
+        "cycle colour theme",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::ToggleMouse),
+        "toggle mouse capture",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::ExternalEditor),
+        "edit prompt in $EDITOR",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::NextTool),
+        "next tool card",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::PrevTool),
+        "previous tool card",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::ExpandTool),
+        "expand / collapse tool",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::CopyTool),
+        "copy tool output (OSC 52)",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::OpenPager),
+        "open tool output in $PAGER",
+    );
+    key(
+        &mut lines,
+        &binding(crate::app::BindingAction::Help),
+        "this help",
+    );
+    lines.push(Line::from(""));
+    section(&mut lines, "Composer syntax");
     key(&mut lines, "/", "commands and custom commands");
     key(&mut lines, "@", "attach a file by name");
     key(&mut lines, "!", "run a shell command directly");
@@ -1132,13 +1667,8 @@ fn draw_help(frame: &mut Frame, app: &App) {
         Span::styled("  cwd       ", Style::default().fg(theme.dim)),
         Span::styled(app.cwd.clone(), Style::default().fg(theme.fg)),
     ]));
-    lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  Set the endpoint with --base-url, JUSTCODE_BASE_URL, or config.json.",
-        Style::default().fg(theme.dim),
-    )));
-    lines.push(Line::from(Span::styled(
-        "  Set the key with --api-key, JUSTCODE_API_KEY, or config.json.",
+        "  Keybindings: ~/.config/justcode/keybindings.json and .justcode/keybindings.json",
         Style::default().fg(theme.dim),
     )));
 
@@ -1148,6 +1678,14 @@ fn draw_help(frame: &mut Frame, app: &App) {
             .wrap(Wrap { trim: false }),
         inner,
     );
+}
+
+fn window_start(index: usize, visible: usize) -> usize {
+    if visible == 0 || index < visible {
+        0
+    } else {
+        index + 1 - visible
+    }
 }
 
 fn owned_line(line: Line<'_>) -> Line<'static> {
@@ -1213,7 +1751,9 @@ fn short_endpoint(endpoint: &str) -> String {
 
 #[cfg(test)]
 pub(crate) fn build_transcript_for_test(app: &App, width: u16) -> Vec<Line<'static>> {
-    build_transcript(app, width)
+    (0..app.entries.len())
+        .flat_map(|index| entry_lines(app, index, width))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1239,15 +1779,13 @@ mod tests {
     #[test]
     fn bash_output_is_not_treated_as_a_diff() {
         let mut app = App::new(crate::theme::Theme::MONO);
-        app.entries.push(Entry::Tool(ToolCard {
-            name: "bash".to_string(),
-            summary: "cat file".to_string(),
-            output: Some("+ ordinary\n- ordinary".to_string()),
-            duration_ms: 1,
-            is_error: false,
-            expanded: true,
-        }));
-        let lines = build_transcript(&app, 80);
+        let mut card = ToolCard::single("bash".to_string(), "cat file".to_string());
+        card.output = Some("+ ordinary\n- ordinary".to_string());
+        card.duration_ms = 1;
+        card.expanded = true;
+        card.started = None;
+        app.entries.push(Entry::Tool(card));
+        let lines = build_transcript_for_test(&app, 80);
         let plus = line_with(&lines, "+ ordinary");
         let color = plus.spans.last().and_then(|span| span.style.fg);
         assert_ne!(color, Some(app.theme.success));
@@ -1255,30 +1793,55 @@ mod tests {
     }
 
     #[test]
-    fn edit_output_keeps_diff_colours() {
+    fn edit_output_keeps_diff_colours_and_line_numbers() {
         let mut app = App::new(crate::theme::Theme::MONO);
-        app.entries.push(Entry::Tool(ToolCard {
-            name: "edit".to_string(),
-            summary: "file.rs".to_string(),
-            output: Some("+ added\n- removed".to_string()),
-            duration_ms: 1,
-            is_error: false,
-            expanded: true,
-        }));
-        let lines = build_transcript(&app, 80);
+        let mut card = ToolCard::single("edit".to_string(), "file.rs".to_string());
+        card.output = Some(
+            "--- a/file.rs\n+++ b/file.rs\n@@ -1,2 +1,2 @@\n-old line\n+new line\n context\n"
+                .to_string(),
+        );
+        card.duration_ms = 1;
+        card.expanded = true;
+        card.started = None;
+        app.entries.push(Entry::Tool(card));
+        let lines = build_transcript_for_test(&app, 80);
+        let added = line_with(&lines, "+ new line");
         assert_eq!(
-            line_with(&lines, "+ added")
-                .spans
-                .last()
-                .and_then(|span| span.style.fg),
+            added.spans.last().and_then(|span| span.style.fg),
             Some(app.theme.success)
         );
+        assert!(added.to_string().contains('1'));
+        let removed = line_with(&lines, "- old line");
         assert_eq!(
-            line_with(&lines, "- removed")
-                .spans
-                .last()
-                .and_then(|span| span.style.fg),
+            removed.spans.last().and_then(|span| span.style.fg),
             Some(app.theme.error)
         );
+    }
+
+    #[test]
+    fn reasoning_collapses_to_a_duration_header() {
+        let mut app = App::new(crate::theme::Theme::MONO);
+        app.reasoning = false;
+        app.entries.push(Entry::Reasoning(ReasoningEntry {
+            text: "a private thought".to_string(),
+            duration_ms: Some(1500),
+        }));
+        let lines = build_transcript_for_test(&app, 80);
+        let rendered = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("Thought for 1.5s"));
+        assert!(!rendered.contains("a private thought"));
+
+        app.reasoning = true;
+        let lines = build_transcript_for_test(&app, 80);
+        let rendered = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("a private thought"));
     }
 }

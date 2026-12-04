@@ -1,4 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { atomicWriteFile } from "../atomic.ts";
+import { diffKey, takeDiff } from "../diff-cache.ts";
 import { resolveWorkspacePath } from "./paths.ts";
 import type { Tool } from "./types.ts";
 import { boolArg, stringArg } from "./types.ts";
@@ -141,6 +143,7 @@ export const editTool: Tool = {
       allowOutside: ctx.config.allowOutsideWorkspace,
       mustExist: true,
     });
+    ctx.services?.fileState?.assertFresh(target, requested);
     const original = readFileSync(target, "utf8");
     const outcome = applyEdit(
       original,
@@ -149,8 +152,11 @@ export const editTool: Tool = {
       boolArg(args, "replaceAll", false),
     );
     if (outcome.text === original) return `${requested} is unchanged.`;
-    writeFileSync(target, outcome.text, "utf8");
-    const { diffLines } = await import("../diff.ts");
-    return `Edited ${requested} (${outcome.replacements} replacement${outcome.replacements === 1 ? "" : "s"}).\n${diffLines(original, outcome.text)}`;
+    atomicWriteFile(target, outcome.text);
+    ctx.services?.fileState?.noteWrite(target, outcome.text);
+    const diff =
+      takeDiff(diffKey("edit", args)) ??
+      (await import("../diff.ts")).diffLines(original, outcome.text);
+    return `Edited ${requested} (${outcome.replacements} replacement${outcome.replacements === 1 ? "" : "s"}).\n${diff}`;
   },
 };

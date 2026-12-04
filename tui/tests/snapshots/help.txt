@@ -1,0 +1,44 @@
+justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  ·  Fix retry backo                ● online
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                   ╭ help ──────────────────────────────────────────────────────────────────────────╮
+  ❯ The retry test │  Composer                                                                      │
+                   │  Enter                 send; queue while a turn is running                     │
+  Let me read the t│  Shift+Enter           insert a newline                                        │
+                   │  Alt+Enter             steer the running turn                                  │
+                   │  Esc                   cancel the current request                              │
+    ▸ ✓ read  1 fil│  Esc Esc               open the rewind picker                                  │
+    │   41  it('hon│  Ctrl+C                cancel, clear, or quit                                  │
+    │   42    const│  Shift+Tab             toggle plan / build mode                                │
+    │   43    await│  PageUp / PageDown     scroll the transcript                                   │
+                   │                                                                                │
+  backoff() ignores│  Keys                                                                          │
+                   │  ctrl+q                quit                                                    │
+                   │  ctrl+shift+p / f2     command palette                                         │
+    ▸ ✓ edit  src/p│  ctrl+shift+o / f3     model picker                                            │
+              --- a│  ctrl+shift+s / f4     session picker (Ctrl+F forks)                           │
+              +++ b│  ctrl+f / f5           search the transcript                                   │
+              @@ -1│  alt+r                 search prompt history                                   │
+    118     -   con│  alt+y                 show / hide reasoning                                   │
+        118 +   con│  alt+t                 cycle colour theme                                      │
+        119 +   con│  alt+m                 toggle mouse capture                                    │
+    │ … 5 more line│  alt+g                 edit prompt in $EDITOR                                  │
+                   │  alt+down / alt+j      next tool card                                          │
+                   │  alt+up / alt+k        previous tool card                                      │
+    ▸ ✓ bash  npm t│  alt+e                 expand / collapse tool                                  │
+    │ > node --test│  alt+c                 copy tool output (OSC 52)                               │
+    │              │  alt+o                 open tool output in $PAGER                              │
+    │ ✔ provider ho│  f1                    this help                                               │
+    │ ✔ provider re│                                                                                │
+    │ ✔ agent strea│  Composer syntax                                                               │
+    │              │  /                     commands and custom commands                            │
+    │ … 1 more line│  @                     attach a file by name                                   │
+                   │  !                     run a shell command directly                            │
+  All three tests p│                                                                                │ stall the agent,
+   and keeps the ex│  Connection                                                                    │
+                   │  endpoint  https://openrouter.ai/api/v1                                        │
+                   │  api key   configured                                                          │
+                   ╰ Esc close ─────────────────────────────────────────────────────────────────────╯
+╭ message ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Ask anything · / commands · @ files · ! shell                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ PLAN  ready  main*  F2 · F4 · Ctrl+F                 9 msg  ↑21.9k  ↓1.3k  cache 73%  ▰▰▰▰▰▰▱▱▱▱  57%  18.4k/32.0k  $0.

@@ -18,7 +18,12 @@ function readIfPresent(file: string): string | undefined {
 }
 
 function instructionFiles(cwd: string): string[] {
-  const names = ["JUSTCODE.md", "AGENTS.md", path.join(".justcode", "instructions.md")];
+  const names = [
+    "JUSTCODE.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    path.join(".justcode", "instructions.md"),
+  ];
   const results: string[] = [];
   let current = cwd;
   for (let depth = 0; depth < 6; depth++) {
@@ -61,18 +66,6 @@ export function buildSystemPrompt(
 
   sections.push(
     [
-      "## Environment",
-      `- Working directory: ${cwd}`,
-      `- Platform: ${process.platform} ${process.arch}`,
-      `- Node.js: ${process.version}`,
-      `- Date: ${new Date().toISOString().slice(0, 10)}`,
-      `- Model: ${model}`,
-      `- Git repository: ${isGitRepo(cwd) ? "yes" : "no"}`,
-    ].join("\n"),
-  );
-
-  sections.push(
-    [
       "## Working style",
       "- Be direct and concise. No preamble, no filler, no restating the question.",
       "- Read a file before editing it. Never invent file contents or claim to have run something you did not run.",
@@ -103,14 +96,6 @@ export function buildSystemPrompt(
     ].join("\n"),
   );
 
-  if (planMode) {
-    sections.push(
-      "## Plan mode\n" +
-        "You are in read-only plan mode. Inspect the code and produce a concrete plan, but do not modify files or run commands that change state. " +
-        "End by asking the user to approve the plan.",
-    );
-  }
-
   const files = instructionFiles(cwd);
   if (files.length > 0) {
     const blocks = files.map((file) => {
@@ -124,6 +109,28 @@ export function buildSystemPrompt(
         "## Project instructions\nThese instructions come from the repository. Follow them unless the user says otherwise.\n\n" + joined,
       );
     }
+  }
+
+  // Volatile fields go last so the stable prefix stays byte-identical between
+  // turns and can be served from a provider prefix cache.
+  sections.push(
+    [
+      "## Environment",
+      `- Working directory: ${cwd}`,
+      `- Platform: ${process.platform} ${process.arch}`,
+      `- Node.js: ${process.version}`,
+      `- Date: ${new Date().toISOString().slice(0, 10)}`,
+      `- Model: ${model}`,
+      `- Git repository: ${isGitRepo(cwd) ? "yes" : "no"}`,
+    ].join("\n"),
+  );
+
+  if (planMode) {
+    sections.push(
+      "## Plan mode\n" +
+        "You are in read-only plan mode. Inspect the code and produce a concrete plan, but do not modify files or run commands that change state. " +
+        "End by asking the user to approve the plan.",
+    );
   }
 
   return sections.join("\n\n");

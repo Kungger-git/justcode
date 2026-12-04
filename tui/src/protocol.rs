@@ -1,213 +1,11 @@
-use serde::Deserialize;
-use serde_json::Value;
+//! Wire protocol shared with the Node backend.
+//!
+//! The types are generated at build time from `schema/protocol.schema.json`.
+//! Add or change an event there; do not edit the generated definitions here.
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[allow(dead_code)]
-pub struct SessionInfo {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub cwd: String,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub messages: u64,
-    #[serde(default)]
-    pub estimated_tokens: u64,
-    #[serde(default)]
-    pub input_tokens: u64,
-    #[serde(default)]
-    pub output_tokens: u64,
-}
+#![allow(dead_code)]
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct HistoryToolCall {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub summary: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct HistoryMessage {
-    #[serde(default)]
-    pub role: String,
-    #[serde(default)]
-    pub content: Option<String>,
-    #[serde(default)]
-    pub tool_call_id: Option<String>,
-    #[serde(default)]
-    pub tool_calls: Vec<HistoryToolCall>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-#[allow(dead_code)]
-pub enum Event {
-    #[serde(rename_all = "snake_case")]
-    Ready {
-        #[serde(default)]
-        version: String,
-        #[serde(default)]
-        cwd: String,
-        #[serde(default)]
-        endpoint: String,
-        #[serde(default)]
-        model: String,
-        #[serde(default)]
-        api_key: bool,
-        #[serde(default)]
-        connected: bool,
-        #[serde(default)]
-        session: SessionInfo,
-        #[serde(default)]
-        plan: bool,
-        #[serde(default)]
-        yolo: bool,
-        #[serde(default)]
-        reasoning: bool,
-        #[serde(default)]
-        reasoning_effort: Option<String>,
-        #[serde(default)]
-        git_branch: Option<String>,
-        #[serde(default)]
-        git_dirty: bool,
-    },
-    Text {
-        text: String,
-    },
-    Reasoning {
-        text: String,
-    },
-    ToolStart {
-        id: String,
-        name: String,
-        #[serde(default)]
-        summary: String,
-        #[serde(default)]
-        args: Value,
-    },
-    ToolEnd {
-        id: String,
-        name: String,
-        #[serde(default)]
-        output: String,
-        #[serde(default)]
-        duration_ms: u64,
-        #[serde(default)]
-        is_error: bool,
-    },
-    PermissionRequest {
-        id: String,
-        tool: String,
-        #[serde(default)]
-        summary: String,
-        #[serde(default)]
-        args: Value,
-        #[serde(default)]
-        preview: Option<String>,
-    },
-    Usage {
-        #[serde(default)]
-        input_tokens: u64,
-        #[serde(default)]
-        output_tokens: u64,
-        #[serde(default)]
-        estimated: u64,
-        #[serde(default)]
-        context_window: u64,
-        #[serde(default)]
-        messages: u64,
-        #[serde(default)]
-        cost: f64,
-    },
-    TurnUsage {
-        #[serde(default)]
-        index: u64,
-        #[serde(default)]
-        model: String,
-        #[serde(default)]
-        input_tokens: u64,
-        #[serde(default)]
-        output_tokens: u64,
-        #[serde(default)]
-        cost: Option<f64>,
-        #[serde(default)]
-        duration_ms: u64,
-    },
-    Status {
-        #[serde(default)]
-        text: String,
-    },
-    Notice {
-        text: String,
-    },
-    Error {
-        message: String,
-    },
-    TurnStart,
-    TurnEnd {
-        #[serde(default)]
-        cancelled: bool,
-        #[serde(default)]
-        failed: bool,
-    },
-    State {
-        #[serde(default)]
-        session: SessionInfo,
-        #[serde(default)]
-        model: String,
-        #[serde(default)]
-        endpoint: String,
-        #[serde(default)]
-        api_key: bool,
-        #[serde(default)]
-        plan: bool,
-        #[serde(default)]
-        yolo: bool,
-        #[serde(default)]
-        reasoning: bool,
-        #[serde(default)]
-        reasoning_effort: Option<String>,
-        #[serde(default)]
-        git_branch: Option<String>,
-        #[serde(default)]
-        git_dirty: bool,
-    },
-    Connection {
-        #[serde(default)]
-        state: String,
-        #[serde(default)]
-        message: Option<String>,
-        #[serde(default)]
-        models: Option<u64>,
-    },
-    Model {
-        model: String,
-    },
-    Session(SessionInfo),
-    History {
-        #[serde(default)]
-        messages: Vec<HistoryMessage>,
-    },
-    Response {
-        id: String,
-        #[serde(default)]
-        ok: bool,
-        #[serde(default)]
-        value: Option<Value>,
-        #[serde(default)]
-        error: Option<String>,
-    },
-    Fatal {
-        message: String,
-    },
-    Pong,
-}
+include!(concat!(env!("OUT_DIR"), "/protocol.rs"));
 
 #[cfg(test)]
 mod tests {
@@ -271,6 +69,19 @@ mod tests {
     }
 
     #[test]
+    fn parses_queue_and_steering() {
+        let queue: Event = serde_json::from_str(
+            r#"{"type":"queue","queued":["next"],"steering":["focus on tests"]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            queue,
+            Event::Queue { queued, steering }
+                if queued == vec!["next"] && steering == vec!["focus on tests"]
+        ));
+    }
+
+    #[test]
     fn parses_turn_usage() {
         let usage: Event = serde_json::from_str(
             r#"{"type":"turn_usage","index":2,"input_tokens":100,"output_tokens":20,"cost":0.01}"#,
@@ -315,5 +126,15 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(usage, Event::Usage { cost, .. } if (cost - 0.25).abs() < f64::EPSILON));
+    }
+
+    #[test]
+    fn serialises_events_with_their_tag() {
+        let event = Event::Text {
+            text: "hello".to_string(),
+        };
+        let encoded = serde_json::to_value(&event).unwrap();
+        assert_eq!(encoded["type"], "text");
+        assert_eq!(encoded["text"], "hello");
     }
 }

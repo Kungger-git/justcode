@@ -1,5 +1,7 @@
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { atomicWriteFile } from "../atomic.ts";
 import { diffLines } from "../diff.ts";
+import { diffKey, takeDiff } from "../diff-cache.ts";
 import { applyEdit } from "./edit.ts";
 import { resolveWorkspacePath } from "./paths.ts";
 import type { Tool } from "./types.ts";
@@ -48,6 +50,7 @@ export const multieditTool: Tool = {
       allowOutside: ctx.config.allowOutsideWorkspace,
       mustExist: true,
     });
+    ctx.services?.fileState?.assertFresh(target, requested);
     const original = readFileSync(target, "utf8");
     let current = original;
 
@@ -79,8 +82,10 @@ export const multieditTool: Tool = {
     }
 
     if (current === original) return `${requested} is unchanged.`;
-    writeFileSync(target, current, "utf8");
-    return `Edited ${requested} (${edits.length} edits, ${replacements} replacements).\n${diffLines(original, current)}`;
+    atomicWriteFile(target, current);
+    ctx.services?.fileState?.noteWrite(target, current);
+    const diff = takeDiff(diffKey("multiedit", args)) ?? diffLines(original, current);
+    return `Edited ${requested} (${edits.length} edits, ${replacements} replacements).\n${diff}`;
   },
 };
 

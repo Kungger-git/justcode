@@ -1,0 +1,44 @@
+justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  ·  Fix retry backo                ● online
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ❯ The retry test in test/provider.test.ts is failing. Can you fix it?
+
+  Let me read the test and the retry helper.
+
+
+    ▸ ✓ read  1 file  ·  3ms
+    │   41  it('honours Retry-After', async () => {
+    │   42    const res = new Response('', { status: 429, headers: { 'retry-after': '2' } });
+    │   43    await backoff(1, res);
+
+  backoff() ignores the Retry-After header, so the test's 2s floor is never met.
+
+
+    ▸ ✓ edit  src/provider.ts  ·  11ms
+              --- a/src/provider.ts
+              +++ b/src/provider.ts
+              @@ -118,4 +118,8 @@ async function backoff(attempt: number, response?: Response) {
+    118     -   const delay = Math.min(2 ** attempt * 250, 8000);
+        118 +   const header = response?.headers.get('retry-after');
+        119 +   const hinted = header ? Number(header) * 1000 : Number.NaN;
+    │ … 5 more lines  (Alt+E to expand)
+
+
+    ▸ ✓ bash  npm test  ·  2.5s
+    │ > node --test test/
+    │
+    │ ✔ provider honours Retry-After (2014ms)
+    │ ✔ provider retries on 5xx (312ms)
+    │ ✔ agent streams tool calls (48ms)
+    │
+    │ … 1 more lines  (Alt+E to expand)
+
+  All three tests pass. The fix honours a server-supplied delay, capped at 30s so a bad header cannot stall the agent,
+   and keeps the exponential curve as the fallback.
+
+
+
+╭ message ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Ask anything · / commands · @ files · ! shell                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ PLAN  ready  main*  F2 · F4 · Ctrl+F                 9 msg  ↑21.9k  ↓1.3k  cache 73%  ▰▰▰▰▰▰▱▱▱▱  57%  18.4k/32.0k  $0.

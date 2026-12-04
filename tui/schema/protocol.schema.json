@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://justcode.dev/schema/tui-protocol.json",
+  "title": "justcode TUI protocol",
+  "description": "Events streamed from the Node backend to the Rust TUI, plus response payloads. The Rust types in src/protocol.rs are generated from this file by build.rs.",
+  "type": "object",
+  "$defs": {
+    "JsonValue": {
+      "description": "Arbitrary JSON passed through to tools."
+    },
+    "SessionInfo": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "cwd": { "type": "string" },
+        "model": { "type": "string" },
+        "messages": { "type": "integer" },
+        "estimated_tokens": { "type": "integer" },
+        "input_tokens": { "type": "integer" },
+        "output_tokens": { "type": "integer" }
+      }
+    },
+    "HistoryToolCall": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "summary": { "type": "string" }
+      }
+    },
+    "HistoryMessage": {
+      "type": "object",
+      "properties": {
+        "role": { "type": "string" },
+        "content": { "type": ["string", "null"] },
+        "tool_call_id": { "type": ["string", "null"] },
+        "tool_calls": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HistoryToolCall" }
+        }
+      }
+    },
+    "ModelInfo": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "context": { "type": ["integer", "null"] }
+      }
+    },
+    "SessionSummary": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "cwd": { "type": "string" },
+        "updated_at": { "type": "integer" },
+        "model": { "type": "string" }
+      }
+    },
+    "CheckpointSummary": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "label": { "type": "string" },
+        "kind": { "type": "string" },
+        "created_at": { "type": "integer" },
+        "message_index": { "type": "integer" },
+        "input_tokens": { "type": "integer" },
+        "output_tokens": { "type": "integer" },
+        "partial": { "type": "boolean" }
+      }
+    },
+    "ReadyEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "ready" },
+        "version": { "type": "string" },
+        "cwd": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "model": { "type": "string" },
+        "api_key": { "type": "boolean" },
+        "connected": { "type": "boolean" },
+        "session": { "$ref": "#/$defs/SessionInfo" },
+        "plan": { "type": "boolean" },
+        "yolo": { "type": "boolean" },
+        "reasoning": { "type": "boolean" },
+        "reasoning_effort": { "type": ["string", "null"] },
+        "git_branch": { "type": ["string", "null"] },
+        "git_dirty": { "type": "boolean" }
+      },
+      "required": ["type"]
+    },
+    "TextEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "text" },
+        "text": { "type": "string" }
+      },
+      "required": ["type", "text"]
+    },
+    "ReasoningEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "reasoning" },
+        "text": { "type": "string" }
+      },
+      "required": ["type", "text"]
+    },
+    "ToolStartEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "tool_start" },
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "summary": { "type": "string" },
+        "args": { "$ref": "#/$defs/JsonValue" }
+      },
+      "required": ["type", "id", "name"]
+    },
+    "ToolEndEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "tool_end" },
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "output": { "type": "string" },
+        "duration_ms": { "type": "integer" },
+        "is_error": { "type": "boolean" }
+      },
+      "required": ["type", "id", "name"]
+    },
+    "PermissionRequestEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "permission_request" },
+        "id": { "type": "string" },
+        "tool": { "type": "string" },
+        "summary": { "type": "string" },
+        "args": { "$ref": "#/$defs/JsonValue" },
+        "preview": { "type": ["string", "null"] }
+      },
+      "required": ["type", "id", "tool"]
+    },
+    "UsageEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "usage" },
+        "input_tokens": { "type": "integer" },
+        "output_tokens": { "type": "integer" },
+        "estimated": { "type": "integer" },
+        "context_window": { "type": "integer" },
+        "messages": { "type": "integer" },
+        "cost": { "type": "number" },
+        "cached_tokens": { "type": "integer" },
+        "cache_hit": { "type": ["number", "null"] }
+      },
+      "required": ["type"]
+    },
+    "TurnUsageEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "turn_usage" },
+        "index": { "type": "integer" },
+        "model": { "type": "string" },
+        "input_tokens": { "type": "integer" },
+        "output_tokens": { "type": "integer" },
+        "cost": { "type": ["number", "null"] },
+        "duration_ms": { "type": "integer" }
+      },
+      "required": ["type"]
+    },
+    "StatusEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "status" },
+        "text": { "type": "string" }
+      },
+      "required": ["type"]
+    },
+    "NoticeEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "notice" },
+        "text": { "type": "string" }
+      },
+      "required": ["type", "text"]
+    },
+    "ErrorEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "error" },
+        "message": { "type": "string" }
+      },
+      "required": ["type", "message"]
+    },
+    "TurnStartEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "turn_start" }
+      },
+      "required": ["type"]
+    },
+    "TurnEndEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "turn_end" },
+        "cancelled": { "type": "boolean" },
+        "failed": { "type": "boolean" }
+      },
+      "required": ["type"]
+    },
+    "QueueEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "queue" },
+        "queued": { "type": "array", "items": { "type": "string" } },
+        "steering": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["type"]
+    },
+    "StateEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "state" },
+        "session": { "$ref": "#/$defs/SessionInfo" },
+        "model": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "api_key": { "type": "boolean" },
+        "plan": { "type": "boolean" },
+        "yolo": { "type": "boolean" },
+        "reasoning": { "type": "boolean" },
+        "reasoning_effort": { "type": ["string", "null"] },
+        "git_branch": { "type": ["string", "null"] },
+        "git_dirty": { "type": "boolean" }
+      },
+      "required": ["type"]
+    },
+    "ConnectionEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "connection" },
+        "state": { "type": "string" },
+        "message": { "type": ["string", "null"] },
+        "models": { "type": ["integer", "null"] }
+      },
+      "required": ["type"]
+    },
+    "ModelEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "model" },
+        "model": { "type": "string" }
+      },
+      "required": ["type", "model"]
+    },
+    "SessionEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "session" }
+      },
+      "required": ["type"],
+      "x-newtype": "SessionInfo"
+    },
+    "HistoryEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "history" },
+        "messages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HistoryMessage" }
+        }
+      },
+      "required": ["type"]
+    },
+    "ResponseEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "response" },
+        "id": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "value": { "type": ["object", "null"] },
+        "error": { "type": ["string", "null"] }
+      },
+      "required": ["type", "id"]
+    },
+    "FatalEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "fatal" },
+        "message": { "type": "string" }
+      },
+      "required": ["type", "message"]
+    },
+    "PongEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "pong" }
+      },
+      "required": ["type"]
+    },
+    "Event": {
+      "oneOf": [
+        { "$ref": "#/$defs/ReadyEvent" },
+        { "$ref": "#/$defs/TextEvent" },
+        { "$ref": "#/$defs/ReasoningEvent" },
+        { "$ref": "#/$defs/ToolStartEvent" },
+        { "$ref": "#/$defs/ToolEndEvent" },
+        { "$ref": "#/$defs/PermissionRequestEvent" },
+        { "$ref": "#/$defs/UsageEvent" },
+        { "$ref": "#/$defs/TurnUsageEvent" },
+        { "$ref": "#/$defs/StatusEvent" },
+        { "$ref": "#/$defs/NoticeEvent" },
+        { "$ref": "#/$defs/ErrorEvent" },
+        { "$ref": "#/$defs/TurnStartEvent" },
+        { "$ref": "#/$defs/TurnEndEvent" },
+        { "$ref": "#/$defs/QueueEvent" },
+        { "$ref": "#/$defs/StateEvent" },
+        { "$ref": "#/$defs/ConnectionEvent" },
+        { "$ref": "#/$defs/ModelEvent" },
+        { "$ref": "#/$defs/SessionEvent" },
+        { "$ref": "#/$defs/HistoryEvent" },
+        { "$ref": "#/$defs/ResponseEvent" },
+        { "$ref": "#/$defs/FatalEvent" },
+        { "$ref": "#/$defs/PongEvent" }
+      ]
+    }
+  }
+}

@@ -217,6 +217,9 @@ export class AuditLog implements AuditSink {
   private enabled: boolean;
   private dir: string;
   private maxBytes: number;
+  private ready = false;
+  private chmodded = false;
+  private bytes = -1;
 
   constructor(sessionId: string, options: AuditLogOptions = {}) {
     this.sessionId = sessionId;
@@ -227,6 +230,8 @@ export class AuditLog implements AuditSink {
 
   setSession(sessionId: string): void {
     this.sessionId = sessionId;
+    this.bytes = -1;
+    this.chmodded = false;
   }
 
   get path(): string {
@@ -244,21 +249,26 @@ export class AuditLog implements AuditSink {
   append(event: Record<string, unknown> & { kind: string }): void {
     if (!this.enabled) return;
     try {
-      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      if (!this.ready) {
+        mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+        this.ready = true;
+      }
       this.rotateIfNeeded();
       const record = redact({
         ...event,
         ts: typeof event.ts === "string" ? event.ts : new Date().toISOString(),
         session: this.sessionId,
       }) as AuditEvent;
-      appendFileSync(this.path, `${JSON.stringify(record)}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      try {
-        chmodSync(this.path, 0o600);
-      } catch {
-        // Best effort on platforms that do not support chmod.
+      const line = `${JSON.stringify(record)}\n`;
+      appendFileSync(this.path, line, { encoding: "utf8", mode: 0o600 });
+      this.bytes += Buffer.byteLength(line);
+      if (!this.chmodded) {
+        this.chmodded = true;
+        try {
+          chmodSync(this.path, 0o600);
+        } catch {
+          // Best effort on platforms that do not support chmod.
+        }
       }
     } catch {
       // Audit logging is best-effort and must never interrupt a turn.
@@ -288,13 +298,21 @@ export class AuditLog implements AuditSink {
   }
 
   private rotateIfNeeded(): void {
-    try {
-      if (statSync(this.path).size < this.maxBytes) return;
-      renameSync(this.path, `${this.path}.1`);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") return;
+    if (this.bytes < 0) {
+      try {
+        this.bytes = statSync(this.path).size;
+      } catch {
+        this.bytes = 0;
+      }
     }
+    if (this.bytes < this.maxBytes) return;
+    try {
+      renameSync(this.path, `${this.path}.1`);
+    } catch {
+      // A missing file simply means there is nothing to rotate.
+    }
+    this.bytes = 0;
+    this.chmodded = false;
   }
 }
 

@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { resolveWorkspacePath } from "./paths.ts";
+import { runRipgrep } from "./ripgrep.ts";
 import { matchesGlob, walkFiles } from "./walk.ts";
 import type { Tool } from "./types.ts";
 import { numberArg, stringArg } from "./types.ts";
@@ -36,15 +36,14 @@ export const globTool: Tool = {
         })
       : ctx.cwd;
 
-    const result = spawnSync("rg", ["--files", "--hidden", "-g", "!.git/**", "-g", pattern, root], {
-      cwd: ctx.cwd,
-      encoding: "utf8",
-      maxBuffer: 8 * 1024 * 1024,
-    });
+    const result = await runRipgrep(
+      ["--files", "--hidden", "-g", "!.git/**", "-g", pattern, root],
+      { cwd: ctx.cwd, signal: ctx.signal },
+    );
 
     let files: string[] | undefined;
-    if (result.error === undefined && result.status !== 2) {
-      files = (result.stdout || "")
+    if (result !== undefined && result.code !== 2) {
+      files = result.stdout
         .split(/\r?\n/)
         .filter((line) => line.length > 0)
         .map((file) => path.relative(ctx.cwd, file))

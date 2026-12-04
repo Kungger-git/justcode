@@ -1,39 +1,19 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
+import { enableCompileCache } from "node:module";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { Interface as ReadlineInterface } from "node:readline";
-import { Agent } from "./agent.ts";
 import type { AgentUI, PermissionAnswer } from "./agent.ts";
-import {
-  AuditLog,
-  auditEnabled,
-  formatAuditEvent,
-} from "./audit.ts";
-import { discoverCommands, expandCommand, findCommand } from "./commands.ts";
-import {
-  CheckpointManager,
-  formatCheckpoint,
-  formatRewind,
-} from "./checkpoints.ts";
-import {
-  DEFAULT_MODEL,
-  REASONING_EFFORTS,
-  VERSION,
-  applyOpenRouterKey,
-  dataDir,
-  estimateCostWithPricing,
-  loadConfig,
-  parseReasoningEffort,
-} from "./config.ts";
-import type { Config, ReasoningEffort } from "./config.ts";
+import { parseCliArgs } from "./args.ts";
+import type { CommonArgs } from "./args.ts";
+import { DEFAULT_MODEL, VERSION, dataDir } from "./config.ts";
+import type { Config } from "./config.ts";
+import { Controller } from "./controller.ts";
+import { expandCommand, findCommand } from "./commands.ts";
 import { isAbortError } from "./errors.ts";
-import { generateInstructions } from "./init.ts";
-import { expandMentions } from "./mentions.ts";
-import { PermissionManager } from "./permissions.ts";
-import { PricingResolver } from "./pricing.ts";
-import { createProvider } from "./provider.ts";
-import type { Provider } from "./provider.ts";
+import type { ModelInfo } from "./models/types.ts";
+import { MachineOutput } from "./output.ts";
 import {
   MarkdownStream,
   Spinner,
@@ -48,139 +28,11 @@ import {
 } from "./render.ts";
 import { Session } from "./session.ts";
 import type { TurnUsage } from "./session.ts";
-import { bashTool } from "./tools/bash.ts";
-import { createTools } from "./tools/index.ts";
-import { resetTodos } from "./tools/todo.ts";
-import type { Tool } from "./tools/index.ts";
 
-interface Args {
-  prompt: string | undefined;
-  model: string | undefined;
-  baseUrl: string | undefined;
-  apiKey: string | undefined;
-  yolo: boolean;
-  plan: boolean;
-  resume: string | true | undefined;
-  continueSession: boolean;
-  list: boolean;
-  print: boolean;
-  verbose: boolean;
-  reasoning: boolean;
-  reasoningEffort: ReasoningEffort | undefined;
-  help: boolean;
-  version: boolean;
-}
-
-function parseArgs(argv: string[]): Args {
-  const args: Args = {
-    prompt: undefined,
-    model: undefined,
-    baseUrl: undefined,
-    apiKey: undefined,
-    yolo: false,
-    plan: true,
-    resume: undefined,
-    continueSession: false,
-    list: false,
-    print: false,
-    verbose: false,
-    reasoning: false,
-    reasoningEffort: undefined,
-    help: false,
-    version: false,
-  };
-  const positional: string[] = [];
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    switch (arg) {
-      case "-h":
-      case "--help":
-        args.help = true;
-        break;
-      case "-v":
-      case "--version":
-        args.version = true;
-        break;
-      case "-m":
-      case "--model":
-        args.model = argv[++i];
-        if (!args.model) throw new Error(`${arg} needs a value.`);
-        break;
-      case "--base-url":
-        args.baseUrl = argv[++i];
-        if (!args.baseUrl) throw new Error(`${arg} needs a value.`);
-        break;
-      case "--api-key":
-        args.apiKey = argv[++i];
-        if (!args.apiKey) throw new Error(`${arg} needs a value.`);
-        break;
-      case "-y":
-      case "--yolo":
-        args.yolo = true;
-        break;
-      case "--plan":
-        args.plan = true;
-        break;
-      case "--build":
-        args.plan = false;
-        break;
-      case "--resume": {
-        const next = argv[i + 1];
-        if (next && !next.startsWith("-")) {
-          args.resume = next;
-          i++;
-        } else {
-          args.resume = true;
-        }
-        break;
-      }
-      case "-c":
-      case "--continue":
-        args.resume = true;
-        args.continueSession = true;
-        break;
-      case "--list":
-        args.list = true;
-        break;
-      case "-p":
-      case "--print":
-        args.print = true;
-        break;
-      case "--verbose":
-        args.verbose = true;
-        break;
-      case "--reasoning":
-        args.reasoning = true;
-        break;
-      case "--reasoning-effort":
-      case "--think": {
-        const value = argv[++i];
-        if (!value) throw new Error(`${arg} needs a value.`);
-        const effort = parseReasoningEffort(value);
-        if (!effort) {
-          throw new Error(
-            `Invalid reasoning effort "${value}". Use ${REASONING_EFFORTS.join(", ")} (or off).`,
-          );
-        }
-        args.reasoningEffort = effort;
-        break;
-      }
-      case "--":
-        positional.push(...argv.slice(i + 1));
-        i = argv.length;
-        break;
-      default:
-        if (arg.startsWith("-") && arg !== "-") {
-          throw new Error(`Unknown option: ${arg}`);
-        }
-        positional.push(arg);
-        break;
-    }
-  }
-
-  if (positional.length > 0) args.prompt = positional.join(" ");
-  return args;
+try {
+  enableCompileCache?.();
+} catch {
+  // Older Node versions simply do not have a compile cache.
 }
 
 function helpText(): string {
@@ -190,6 +42,7 @@ ${style.bold("Usage")}
   justcode                       start an interactive session
   justcode "fix the tests"       run one request and exit
   justcode -p "explain src"      print mode (stdout only)
+  justcode -p --output-format json "summarize"    machine-readable result
   justcode -c                    continue the last session in this directory
   justcode --resume <id>         resume a specific session
 
@@ -204,13 +57,15 @@ ${style.bold("Options")}
       --reasoning       show the model's reasoning stream
       --reasoning-effort <level>
                         none, minimal, low, medium, high, or max
+      --output-format <fmt>
+                        text, json, or stream-json (implies print mode)
       --list            list saved sessions
   -h, --help            show this help
   -v, --version         show the version
 
 ${style.bold("Slash commands")}  /help /clear /compact /model /models /sessions
                      /resume /plan /mode /commands /cost /audit /init /tools
-                     /checkpoints /checkpoint /rewind
+                     /checkpoints /checkpoint /rewind /skills /ps /mcp
                      /connection /verbose /reasoning /think /yolo /exit
 
 ${style.bold("Composer")}  prefix ! to run a shell command, use @path to attach a file
@@ -290,6 +145,7 @@ function permissionDescription(toolName: string, args: Record<string, unknown>):
   if (toolName === "write" || toolName === "edit" || toolName === "multiedit") {
     return String(args.path ?? "");
   }
+  if (toolName === "apply_patch") return String(args.patch ?? "").slice(0, 2000);
   const json = JSON.stringify(args);
   return json.length > 200 ? `${json.slice(0, 200)}…` : json;
 }
@@ -350,7 +206,7 @@ class TerminalUI implements AgentUI {
     process.stdout.write(style.dim(text));
   }
 
-  onToolStart(name: string, summary: string): void {
+  onToolStart(_id: string, name: string, summary: string): void {
     this.spinner.stop();
     this.finishText();
     if (this.printMode) {
@@ -360,7 +216,13 @@ class TerminalUI implements AgentUI {
     }
   }
 
-  onToolEnd(name: string, output: string, durationMs: number, isError: boolean): void {
+  onToolEnd(
+    _id: string,
+    name: string,
+    output: string,
+    durationMs: number,
+    isError: boolean,
+  ): void {
     if (!this.printMode || this.verbose) {
       if ((name === "edit" || name === "multiedit") && !isError) {
         const newline = output.indexOf("\n");
@@ -410,8 +272,7 @@ class TerminalUI implements AgentUI {
   onTurnUsage(usage: TurnUsage): void {
     this.spinner.stop();
     this.finishText();
-    const cost =
-      usage.cost === undefined ? "cost unknown" : `$${usage.cost.toFixed(4)}`;
+    const cost = usage.cost === undefined ? "cost unknown" : `$${usage.cost.toFixed(4)}`;
     const line =
       `turn ${usage.index}: ${usage.inputTokens.toLocaleString()} in / ` +
       `${usage.outputTokens.toLocaleString()} out · ${cost}`;
@@ -480,15 +341,6 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function applyArgsToConfig(config: Config, args: Args): void {
-  if (args.model) config.model = args.model;
-  if (args.baseUrl) config.baseUrl = args.baseUrl.replace(/\/+$/, "");
-  if (args.apiKey) config.apiKey = args.apiKey;
-  if (args.yolo) config.yolo = true;
-  if (args.reasoning) config.showReasoning = true;
-  if (args.reasoningEffort !== undefined) config.reasoningEffort = args.reasoningEffort;
-}
-
 function printSessions(): void {
   const sessions = Session.list(30);
   if (sessions.length === 0) {
@@ -504,21 +356,33 @@ function printSessions(): void {
   }
 }
 
-async function runInit(
-  provider: Provider,
-  session: Session,
-  config: Config,
-  ui: TerminalUI,
-): Promise<void> {
-  const target = await generateInstructions(provider, session, config, (text) => ui.onStatus(text));
-  ui.onStatus("");
-  success(`Created ${path.relative(session.cwd, target) || "JUSTCODE.md"}.`);
+function formatModels(models: ModelInfo[], active: string): string {
+  const format = (model: ModelInfo) => {
+    const context = model.contextWindow ?? model.context;
+    return (
+      `  ${model.id === active ? style.green("*") : " "} ${style.bold(model.id)}` +
+      (context ? style.dim(`  ${Math.round(context / 1000)}k context`) : "") +
+      (model.capabilities.vision ? style.dim("  vision") : "") +
+      (model.capabilities.reasoning ? style.dim("  reasoning") : "")
+    );
+  };
+  const free = models.filter((model) => model.id.includes("free"));
+  const paid = models.filter((model) => !model.id.includes("free"));
+  return (
+    style.bold("Free models") +
+    "\n" +
+    (free.length > 0 ? free.map(format).join("\n") : "  (none advertised)") +
+    "\n" +
+    style.bold("\nOther models") +
+    "\n" +
+    (paid.length > 0 ? paid.slice(0, 30).map(format).join("\n") : "  (none advertised)")
+  );
 }
 
 async function main(): Promise<void> {
-  let args: Args;
+  let args: CommonArgs;
   try {
-    args = parseArgs(process.argv.slice(2));
+    args = parseCliArgs(process.argv.slice(2));
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     process.exit(2);
@@ -537,83 +401,63 @@ async function main(): Promise<void> {
     return;
   }
 
-  const cwd = process.cwd();
-  let config: Config;
+  const cwd = args.cwd;
+  const machine = args.outputFormat !== "text";
+  const interactive = !machine && process.stdin.isTTY && args.prompt === undefined && !args.print;
+  const cleanStdout = args.print || machine || !process.stdout.isTTY;
+
+  let controller: Controller;
   try {
-    config = loadConfig(cwd);
+    controller = new Controller({
+      cwd,
+      args,
+      ui: undefined as unknown as AgentUI,
+    });
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
-  applyArgsToConfig(config, args);
-  applyOpenRouterKey(config, { cwd });
 
-  const provider = createProvider(config);
-  const pricingResolver = new PricingResolver(config, provider);
-  void pricingResolver.load();
-  const tools: Tool[] = createTools();
-  const permissions = new PermissionManager(config, args.plan);
-  const customCommands = discoverCommands(cwd);
-  const interactive = process.stdin.isTTY && args.prompt === undefined && !args.print;
-  const cleanStdout = args.print || !process.stdout.isTTY;
-  const canPrompt = process.stdin.isTTY === true && !args.print;
-
-  let session: Session;
-  try {
-    if (args.resume === true) {
-      const latest = Session.latest(cwd);
-      if (!latest) {
-        warn("No session to continue in this directory; starting a new one.");
-        session = Session.create(cwd, config.model);
-      } else {
-        session = latest;
-      }
-    } else if (typeof args.resume === "string") {
-      session = Session.load(args.resume);
-    } else {
-      session = Session.create(cwd, config.model);
-    }
-  } catch (err) {
-    error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+  let ui: TerminalUI;
+  let machineOutput: MachineOutput | undefined;
+  if (machine) {
+    machineOutput = new MachineOutput(args.outputFormat as "json" | "stream-json");
+    controller.ui = machineOutput;
+  } else {
+    ui = new TerminalUI(controller.config, cleanStdout, args.verbose);
+    controller.ui = ui;
   }
-
-  if (args.model) {
-    session.model = config.model;
-  } else if (session.model !== config.model) {
-    config.model = session.model;
-  }
-  provider.setModel(config.model);
-
-  const audit = new AuditLog(session.id, { enabled: auditEnabled() });
-  let checkpoints = new CheckpointManager(session);
-  const ui = new TerminalUI(config, cleanStdout, args.verbose);
-  let agent = new Agent({
-    provider,
-    tools,
-    permissions,
-    session,
-    config,
-    ui,
-    audit,
-    checkpoints,
-    pricing: pricingResolver.cached(config.model),
-  });
-
-  const onClose = () => {
-    try {
-      session.save();
-    } catch {
-      // ignore
-    }
+  controller.events = {
+    onNotice: (text) => controller.ui.onNotice?.(text),
+    onModel: () => undefined,
+    onConnection: () => undefined,
   };
-  process.on("exit", onClose);
+  controller.rebuildAgent();
+
+  void controller.start();
+
+  const summary = async () => {
+    const usage = controller.usageValue();
+    return {
+      session_id: controller.session.id,
+      model: controller.config.model,
+      cwd: controller.cwd,
+      input_tokens: controller.session.inputTokens,
+      output_tokens: controller.session.outputTokens,
+      estimated_tokens: controller.session.estimatedTokens(),
+      context_window: controller.config.contextWindow,
+      cost:
+        typeof usage.cost === "number" && usage.cost_known ? usage.cost : undefined,
+      cost_known: usage.cost_known === true,
+      turns: controller.session.recentTurns(100),
+    };
+  };
 
   if (!interactive) {
     // In a one-shot terminal run we still want permission prompts.
     let oneShotRl: ReadlineInterface | undefined;
     let oneShotReader: LineReader | undefined;
-    if (canPrompt) {
+    if (!machine && process.stdin.isTTY) {
       oneShotRl = createInterface({
         input: process.stdin,
         output: process.stdout,
@@ -628,48 +472,53 @@ async function main(): Promise<void> {
     let commandModel: string | undefined;
     if (prompt === undefined) {
       if (process.stdin.isTTY) {
-        error('No prompt provided. Try: justcode "explain this repository"');
+        machineOutput?.fail('No prompt provided. Try: justcode "explain this repository"');
+        if (!machineOutput) {
+          error('No prompt provided. Try: justcode "explain this repository"');
+        }
         process.exit(2);
       }
       prompt = (await readStdin()).trim();
     }
     if (!prompt) {
-      error('No prompt provided. Try: justcode "explain this repository"');
+      machineOutput?.fail('No prompt provided. Try: justcode "explain this repository"');
+      if (!machineOutput) {
+        error('No prompt provided. Try: justcode "explain this repository"');
+      }
       process.exit(2);
     }
 
     if (prompt.startsWith("/")) {
       const [name, ...rest] = prompt.trim().split(/\s+/);
-      const command = findCommand(customCommands, name);
+      const command = findCommand(controller.commands(), name);
       if (command) {
         prompt = expandCommand(command, rest.join(" "));
         commandModel = command.model;
       }
     }
-    prompt = expandMentions(prompt, cwd);
 
-    const controller = new AbortController();
-    const onSignal = () => controller.abort();
+    const onSignal = () => controller.cancel();
     process.on("SIGINT", onSignal);
-    oneShotRl?.on("SIGINT", onSignal);
 
     try {
-      if (commandModel) agent.setModel(commandModel);
-      await agent.run(prompt, controller.signal);
-      ui.idle();
+      await controller.runPrompt(prompt, { model: commandModel });
+      ui?.idle();
+      if (machineOutput) machineOutput.finish(await summary());
     } catch (err) {
-      ui.idle();
+      ui?.idle();
       if (isAbortError(err)) {
         warn("Cancelled.");
-        process.exit(130);
+        process.exitCode = 130;
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        machineOutput?.fail(message);
+        error(message);
+        process.exitCode = 1;
       }
-      error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
     } finally {
       process.removeListener("SIGINT", onSignal);
-      oneShotRl?.removeListener("SIGINT", onSignal);
-      session.save();
       oneShotReader?.close();
+      controller.dispose();
     }
     return;
   }
@@ -704,19 +553,17 @@ async function main(): Promise<void> {
 
   process.stdout.write(
     `\n${style.bold(style.cyan("justcode"))} ${style.dim("v" + VERSION)}  ` +
-      `${style.dim("·")}  ${style.bold(config.model)}  ${style.dim("·")}  ${style.gray(cwd)}\n` +
-      `${style.dim(`endpoint: ${config.baseUrl}${config.apiKey ? " · api key set" : ""}`)}\n` +
+      `${style.dim("·")}  ${style.bold(controller.config.model)}  ${style.dim("·")}  ${style.gray(cwd)}\n` +
+      `${style.dim(`endpoint: ${controller.config.baseUrl}${controller.config.apiKey ? " · api key set" : ""}`)}\n` +
       `${style.dim("Type /help for commands. Ctrl+C cancels; twice to exit.")}\n\n`,
   );
 
-  let busy = false;
-  let controller: AbortController | undefined;
   let lastSigint = 0;
 
   const sigint = () => {
     const now = Date.now();
-    if (busy && controller) {
-      controller.abort();
+    if (controller.running) {
+      controller.cancel();
       process.stdout.write(`\n${style.yellow("Cancelling…")}\n`);
       lastSigint = 0;
       return;
@@ -731,20 +578,6 @@ async function main(): Promise<void> {
     process.stdout.write(`\n${style.dim("Press Ctrl+C again to exit.")}\n`);
   };
   rl.on("SIGINT", sigint);
-
-  const rebuildAgent = () => {
-    agent = new Agent({
-      provider,
-      tools,
-      permissions,
-      session,
-      config,
-      ui,
-      audit,
-      checkpoints,
-      pricing: pricingResolver.cached(config.model),
-    });
-  };
 
   const promptMultiline = async (): Promise<string | null> => {
     let text = "";
@@ -761,9 +594,22 @@ async function main(): Promise<void> {
     }
   };
 
+  const runTurn = async (text: string, modelOverride?: string): Promise<void> => {
+    ui.onStatus("Thinking…");
+    try {
+      await controller.runPrompt(text, { model: modelOverride });
+      ui.idle();
+    } catch (err) {
+      ui.idle();
+      if (isAbortError(err)) warn("Cancelled.");
+      else error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleCommand = async (input: string): Promise<boolean> => {
     const [command, ...rest] = input.trim().split(/\s+/);
     const value = rest.join(" ").trim();
+    const config = controller.config;
     switch (command.toLowerCase()) {
       case "/help":
       case "/?":
@@ -776,19 +622,22 @@ async function main(): Promise<void> {
         reader.close();
         return true;
       case "/clear":
-        session.reset();
-        audit.event("session", { action: "clear" });
-        resetTodos();
-        checkpoints.setSession(session);
+        await controller.command("session.clear");
         success("Conversation cleared.");
         return true;
       case "/compact": {
         ui.onStatus("Compacting conversation…");
         try {
-          const compacted = await session.compact(provider, config);
+          const compacted = (await controller.command("session.compact")) as {
+            compacted: boolean;
+          };
           ui.onStatus("");
-          if (compacted) {
-            success(`Compacted. Estimated context is now ~${session.estimatedTokens().toLocaleString()} tokens.`);
+          if (compacted.compacted) {
+            success(
+              `Compacted. Estimated context is now ~${controller.session
+                .estimatedTokens()
+                .toLocaleString()} tokens.`,
+            );
           } else {
             info("Nothing to compact yet.");
           }
@@ -800,21 +649,8 @@ async function main(): Promise<void> {
       }
       case "/model":
         if (value) {
-          agent.setModel(value);
-          agent.setPricing(pricingResolver.cached(config.model));
-          void pricingResolver.load().then(async () => {
-            try {
-              const models = await provider.listModels();
-              const active = models.find((model) => model.id === config.model);
-              if (active?.context && active.context > 0) {
-                config.contextWindow = Math.floor(active.context);
-              }
-            } catch {
-              // Context length is optional; keep the configured value.
-            }
-            agent.setPricing(pricingResolver.cached(config.model));
-          });
-          success(`Model set to ${value}.`);
+          await controller.command("model.set", { model: value });
+          success(`Model set to ${config.model}.`);
         } else {
           info(`Current model: ${config.model}`);
           info("Change with /model <id>. List available models with /models.");
@@ -823,20 +659,9 @@ async function main(): Promise<void> {
       case "/models": {
         ui.onStatus("Loading models…");
         try {
-          const models = await provider.listModels();
-          pricingResolver.setModels(models);
-          const active = models.find((model) => model.id === config.model);
-          if (active?.context && active.context > 0) {
-            config.contextWindow = Math.floor(active.context);
-          }
+          const models = (await controller.command("models.list")) as ModelInfo[];
           ui.onStatus("");
-          const format = (model: { id: string; name?: string; context?: number }) =>
-            `  ${model.id === config.model ? style.green("*") : " "} ${style.bold(model.id)}` +
-            (model.context ? style.dim(`  ${Math.round(model.context / 1000)}k context`) : "");
-          const free = models.filter((model) => model.id.includes("free"));
-          const paid = models.filter((model) => !model.id.includes("free"));
-          process.stdout.write(style.bold("Free models") + "\n" + free.map(format).join("\n") + "\n");
-          process.stdout.write(style.bold("\nOther models") + "\n" + paid.slice(0, 30).map(format).join("\n") + "\n");
+          process.stdout.write(formatModels(models, config.model) + "\n");
           info("\nSwitch with /model <id>.");
         } catch (err) {
           ui.onStatus("");
@@ -853,62 +678,53 @@ async function main(): Promise<void> {
           return true;
         }
         try {
-          session = Session.load(value);
-          audit.setSession(session.id);
-          audit.event("session", { action: "load", id: session.id });
-          config.model = session.model;
-          provider.setModel(config.model);
-          resetTodos();
-          checkpoints = new CheckpointManager(session);
-          rebuildAgent();
-          success(`Resumed ${session.id} — ${session.title || "(untitled)"}`);
+          await controller.command("session.load", { id: value });
+          success(`Resumed ${controller.session.id} — ${controller.session.title || "(untitled)"}`);
         } catch (err) {
           error(err instanceof Error ? err.message : String(err));
         }
         return true;
       }
       case "/plan":
-        permissions.setPlanMode(!permissions.isPlanMode());
-        audit.event("mode", {
-          action: "plan",
-          plan: permissions.isPlanMode(),
-          mode: permissions.mode(),
+        await controller.command("plan.set", {
+          enabled: !controller.permissions.isPlanMode(),
         });
         success(
-          permissions.isPlanMode()
+          controller.permissions.isPlanMode()
             ? "Plan mode on (read-only)."
             : "Build mode on: writes and commands ask first.",
         );
         return true;
       case "/mode": {
         if (!value) {
-          info(`Permission mode: ${permissions.mode()}.`);
+          info(`Permission mode: ${controller.permissions.mode()}.`);
           info("Set with /mode plan|build.");
           return true;
         }
-        if (!permissions.setMode(value)) {
-          warn(`Unknown mode "${value}". Use plan or build.`);
-          return true;
+        try {
+          await controller.command("mode.set", { mode: value });
+          success(
+            controller.permissions.isPlanMode()
+              ? "Plan mode on (read-only)."
+              : "Build mode on: writes and commands ask first.",
+          );
+        } catch (err) {
+          warn(err instanceof Error ? err.message : String(err));
         }
-        audit.event("mode", {
-          action: "set",
-          plan: permissions.isPlanMode(),
-          mode: permissions.mode(),
-        });
-        success(
-          permissions.isPlanMode()
-            ? "Plan mode on (read-only)."
-            : "Build mode on: writes and commands ask first.",
-        );
         return true;
       }
       case "/commands": {
-        if (customCommands.length === 0) {
+        const commands = (await controller.command("commands.list")) as Array<{
+          name: string;
+          source: string;
+          description: string;
+        }>;
+        if (commands.length === 0) {
           info("No custom commands found.");
           info("Add Markdown files under ~/.config/justcode/commands/ or ./.justcode/commands/.");
           return true;
         }
-        for (const item of customCommands) {
+        for (const item of commands) {
           process.stdout.write(
             `  ${style.bold(`/${item.name}`).padEnd(28)} ${style.dim(item.source)}  ${style.gray(item.description)}\n`,
           );
@@ -916,8 +732,7 @@ async function main(): Promise<void> {
         return true;
       }
       case "/yolo":
-        config.yolo = !config.yolo;
-        audit.event("mode", { action: "yolo", yolo: config.yolo });
+        await controller.command("yolo.set", { enabled: !config.yolo });
         warn(config.yolo ? "Auto-approve on. Tools run without prompts." : "Auto-approve off.");
         return true;
       case "/verbose":
@@ -925,55 +740,55 @@ async function main(): Promise<void> {
         success(ui.verbose ? "Full tool output on." : "Tool output shortened.");
         return true;
       case "/reasoning":
-        config.showReasoning = !config.showReasoning;
+        await controller.command("reasoning.set", {
+          enabled: !controller.config.showReasoning,
+        });
         success(config.showReasoning ? "Reasoning stream on." : "Reasoning stream off.");
         return true;
       case "/think":
       case "/effort": {
         if (!value) {
           info(`Reasoning effort: ${config.reasoningEffort ?? "model default"}.`);
-          info(`Set with /think <${REASONING_EFFORTS.join("|")}> (or off).`);
+          info("Set with /think <none|minimal|low|medium|high|max> (or off).");
           return true;
         }
-        const normalized = value.toLowerCase();
-        if (normalized === "auto" || normalized === "default") {
-          config.reasoningEffort = undefined;
-          provider.setReasoningEffort(undefined);
-          success("Reasoning effort reset to the model default.");
-          return true;
+        try {
+          const result = (await controller.command("reasoning.effort", {
+            effort: value,
+          })) as { reasoning_effort: string | null };
+          success(
+            result.reasoning_effort === null
+              ? "Reasoning effort reset to the model default."
+              : result.reasoning_effort === "none"
+                ? "Thinking off for this session."
+                : `Reasoning effort set to ${result.reasoning_effort}.`,
+          );
+        } catch (err) {
+          warn(err instanceof Error ? err.message : String(err));
         }
-        const effort = parseReasoningEffort(normalized);
-        if (!effort) {
-          warn(`Unknown effort "${value}". Use ${REASONING_EFFORTS.join(", ")} or off.`);
-          return true;
-        }
-        config.reasoningEffort = effort;
-        provider.setReasoningEffort(effort);
-        success(
-          effort === "none"
-            ? "Thinking off for this session."
-            : `Reasoning effort set to ${effort}.`,
-        );
         return true;
       }
       case "/cost": {
-        const cost = estimateCostWithPricing(
-          pricingResolver.cached(config.model),
-          session.inputTokens,
-          session.outputTokens,
-        );
+        const data = (await controller.command("cost.get")) as {
+          session: { id: string; messages: number };
+          input_tokens: number;
+          output_tokens: number;
+          estimated_tokens: number;
+          context_window: number;
+          cost: number;
+          cost_known: boolean;
+          turns: TurnUsage[];
+        };
         process.stdout.write(
-          `${style.bold("Session")} ${session.id}\n` +
-            `  messages: ${session.messages.length}  ·  estimated context: ~${session.estimatedTokens().toLocaleString()} tokens\n` +
-            `  tokens reported: ${session.inputTokens.toLocaleString()} in / ${session.outputTokens.toLocaleString()} out\n` +
-            `  estimated cost: ${cost === undefined ? "unknown (no pricing configured or advertised)" : `$${cost.toFixed(4)}`}\n`,
+          `${style.bold("Session")} ${data.session.id}\n` +
+            `  messages: ${data.session.messages}  ·  estimated context: ~${data.estimated_tokens.toLocaleString()} tokens\n` +
+            `  tokens reported: ${data.input_tokens.toLocaleString()} in / ${data.output_tokens.toLocaleString()} out\n` +
+            `  estimated cost: ${data.cost_known ? `$${data.cost.toFixed(4)}` : "unknown (no pricing configured or advertised)"}\n`,
         );
-        const turns = session.recentTurns(10);
-        if (turns.length > 0) {
+        if (data.turns.length > 0) {
           process.stdout.write(style.bold("Recent turns") + "\n");
-          for (const turn of turns) {
-            const turnCost =
-              turn.cost === undefined ? "unknown" : `$${turn.cost.toFixed(4)}`;
+          for (const turn of data.turns) {
+            const turnCost = turn.cost === undefined ? "unknown" : `$${turn.cost.toFixed(4)}`;
             process.stdout.write(
               `  ${String(turn.index).padStart(3)}  ${style.dim(turn.model)}  ` +
                 `${turn.inputTokens.toLocaleString()} in / ${turn.outputTokens.toLocaleString()} out  ${turnCost}\n`,
@@ -987,15 +802,16 @@ async function main(): Promise<void> {
         const limit = Number.isFinite(requested)
           ? Math.max(1, Math.min(200, requested))
           : 20;
-        const events = audit.tail(limit);
-        if (events.length === 0) {
+        const data = (await controller.command("audit.list", { limit })) as {
+          path: string;
+          lines: string[];
+        };
+        if (data.lines.length === 0) {
           info("No audit entries yet for this session.");
         } else {
-          for (const event of events) {
-            process.stdout.write(`  ${formatAuditEvent(event)}\n`);
-          }
+          for (const line of data.lines) process.stdout.write(`  ${line}\n`);
         }
-        info(`Audit log: ${audit.path}`);
+        info(`Audit log: ${data.path}`);
         return true;
       }
       case "/checkpoints": {
@@ -1003,19 +819,21 @@ async function main(): Promise<void> {
         const limit = Number.isFinite(requested)
           ? Math.max(1, Math.min(100, requested))
           : 20;
-        const list = checkpoints.history(limit);
-        if (list.length === 0) {
+        const data = (await controller.command("checkpoints.list", { limit })) as {
+          lines: string[];
+        };
+        if (data.lines.length === 0) {
           info("No checkpoints yet. They are created automatically each turn.");
         } else {
-          for (const checkpoint of list) {
-            process.stdout.write(`  ${formatCheckpoint(checkpoint)}\n`);
-          }
+          for (const line of data.lines) process.stdout.write(`  ${line}\n`);
         }
         return true;
       }
       case "/checkpoint": {
-        const checkpoint = checkpoints.manual(value.slice(0, 120));
-        success(`Created checkpoint #${checkpoint.id}.`);
+        const data = (await controller.command("checkpoint.create", {
+          label: value.slice(0, 120),
+        })) as { checkpoint: { id: number } };
+        success(`Created checkpoint #${data.checkpoint.id}.`);
         return true;
       }
       case "/rewind": {
@@ -1025,43 +843,101 @@ async function main(): Promise<void> {
           return true;
         }
         try {
-          const result = checkpoints.rewind(id);
-          if (result.partial) {
-            warn("This checkpoint was partial; some changes may remain.");
-          }
+          const result = (await controller.command("checkpoint.rewind", { id })) as {
+            warnings: string[];
+            partial: boolean;
+            restored_files: string[];
+            removed_files: string[];
+            line: string;
+          };
+          if (result.partial) warn("This checkpoint was partial; some changes may remain.");
           for (const warning of result.warnings) warn(warning);
-          success(formatRewind(result));
-          if (result.restoredFiles.length > 0) {
-            info(`Restored: ${result.restoredFiles.join(", ")}`);
+          success(result.line);
+          if (result.restored_files.length > 0) {
+            info(`Restored: ${result.restored_files.join(", ")}`);
           }
-          if (result.removedFiles.length > 0) {
-            info(`Removed: ${result.removedFiles.join(", ")}`);
+          if (result.removed_files.length > 0) {
+            info(`Removed: ${result.removed_files.join(", ")}`);
           }
         } catch (err) {
           error(err instanceof Error ? err.message : String(err));
         }
         return true;
       }
-      case "/tools":
+      case "/tools": {
+        const tools = (await controller.command("tools.list")) as Array<{
+          name: string;
+          description: string;
+          mode: string;
+        }>;
         for (const tool of tools) {
-          const mode = config.yolo
-            ? "allow"
-            : permissions.decide(tool.name, tool.readOnly, tool.planSafe === true);
           process.stdout.write(
-            `  ${style.bold(tool.name.padEnd(10))} ${style.dim(mode.padEnd(6))} ${style.gray(tool.description.split(".")[0])}\n`,
+            `  ${style.bold(tool.name.padEnd(14))} ${style.dim(tool.mode.padEnd(6))} ${style.gray(tool.description.split(".")[0])}\n`,
           );
         }
         return true;
+      }
+      case "/skills": {
+        const skills = (await controller.command("skills.list")) as Array<{
+          name: string;
+          description: string;
+          source: string;
+        }>;
+        if (skills.length === 0) {
+          info("No skills installed.");
+          info("Add <dir>/SKILL.md under ~/.config/justcode/skills/ or ./.justcode/skills/.");
+          return true;
+        }
+        for (const skill of skills) {
+          process.stdout.write(
+            `  ${style.bold(skill.name.padEnd(24))} ${style.dim(skill.source.padEnd(10))} ${style.gray(skill.description)}\n`,
+          );
+        }
+        return true;
+      }
+      case "/ps": {
+        const jobs = (await controller.command("ps.list")) as Array<{ line: string }>;
+        if (jobs.length === 0) {
+          info("No background jobs.");
+          return true;
+        }
+        for (const job of jobs) process.stdout.write(`  ${job.line}\n`);
+        return true;
+      }
+      case "/mcp": {
+        const states = (await controller.command("mcp.list")) as Array<{
+          name: string;
+          connected: boolean;
+          tools: Array<{ name: string; description: string }>;
+          error?: string;
+        }>;
+        if (states.length === 0) {
+          info("No MCP servers configured.");
+          return true;
+        }
+        for (const state of states) {
+          process.stdout.write(
+            `  ${style.bold(state.name)}  ` +
+              `${state.connected ? style.green("connected") : style.dim("disconnected")}` +
+              `  ${state.tools.length} tool${state.tools.length === 1 ? "" : "s"}` +
+              (state.error ? `  ${style.red(state.error)}` : "") +
+              "\n",
+          );
+        }
+        return true;
+      }
       case "/connection":
         process.stdout.write(
           `  endpoint: ${config.baseUrl}\n` +
             `  model: ${config.model}\n` +
-            `  api key: ${config.apiKey ? "set" : "not set"}\n`,
+            `  api key: ${config.apiKey ? "set" : "not set"}\n` +
+            `  provider: ${controller.provider.kind}\n`,
         );
         return true;
       case "/init":
         try {
-          await runInit(provider, session, config, ui);
+          const data = (await controller.command("init")) as { path: string };
+          success(`Created ${path.relative(cwd, data.path) || "JUSTCODE.md"}.`);
         } catch (err) {
           ui.onStatus("");
           error(err instanceof Error ? err.message : String(err));
@@ -1079,35 +955,6 @@ async function main(): Promise<void> {
     }
   };
 
-  const runTurn = async (text: string, modelOverride?: string): Promise<void> => {
-    const previousModel = config.model;
-    const previousPricing = pricingResolver.cached(previousModel);
-    if (modelOverride) agent.setModel(modelOverride);
-    agent.setPricing(pricingResolver.cached(config.model));
-    busy = true;
-    controller = new AbortController();
-    ui.onStatus("Thinking…");
-    try {
-      await agent.run(expandMentions(text, cwd), controller.signal);
-      ui.idle();
-    } catch (err) {
-      ui.idle();
-      if (isAbortError(err)) {
-        warn("Cancelled.");
-      } else {
-        error(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      busy = false;
-      controller = undefined;
-      if (modelOverride) {
-        agent.setModel(previousModel);
-        agent.setPricing(previousPricing);
-      }
-      session.save();
-    }
-  };
-
   try {
     while (true) {
       const input = await promptMultiline();
@@ -1121,18 +968,16 @@ async function main(): Promise<void> {
           warn("Usage: ! <shell command>");
           continue;
         }
-        if (permissions.isPlanMode()) {
+        if (controller.permissions.isPlanMode()) {
           warn("Plan mode is read-only. Switch modes to run shell commands.");
-          continue;
-        }
-        if (permissions.decide("bash", false) === "deny") {
-          warn('Permission for "bash" is set to deny.');
           continue;
         }
         info(`$ ${command}`);
         try {
-          const output = await bashTool.execute({ command }, { cwd, config });
-          process.stdout.write(`${output}\n`);
+          const result = (await controller.command("shell.run", { command })) as {
+            output: string;
+          };
+          process.stdout.write(`${result.output}\n`);
         } catch (err) {
           error(err instanceof Error ? err.message : String(err));
         }
@@ -1141,7 +986,7 @@ async function main(): Promise<void> {
 
       if (trimmed.startsWith("/")) {
         const [name, ...rest] = trimmed.split(/\s+/);
-        const custom = findCommand(customCommands, name);
+        const custom = findCommand(controller.commands(), name);
         if (custom) {
           await runTurn(expandCommand(custom, rest.join(" ")), custom.model);
           continue;
@@ -1157,7 +1002,7 @@ async function main(): Promise<void> {
     rl.removeListener("SIGINT", sigint);
     saveHistory();
     reader.close();
-    session.save();
+    controller.dispose();
   }
 }
 

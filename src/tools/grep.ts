@@ -1,25 +1,13 @@
 import { readFileSync, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { resolveWorkspacePath } from "./paths.ts";
+import { runRipgrep } from "./ripgrep.ts";
 import { matchesGlob, walkFiles } from "./walk.ts";
 import type { Tool } from "./types.ts";
 import { boolArg, numberArg, stringArg } from "./types.ts";
 
 const DEFAULT_LIMIT = 100;
 const MAX_LINE = 400;
-
-function rgAvailable(): boolean {
-  const result = spawnSync("rg", ["--version"], { stdio: "ignore" });
-  return result.status === 0;
-}
-
-let rgChecked: boolean | undefined;
-
-function hasRipgrep(): boolean {
-  if (rgChecked === undefined) rgChecked = rgAvailable();
-  return rgChecked;
-}
 
 export const grepTool: Tool = {
   name: "grep",
@@ -58,31 +46,27 @@ export const grepTool: Tool = {
         })
       : ctx.cwd;
 
-    if (hasRipgrep()) {
-      const rgArgs = [
-        "--line-number",
-        "--no-heading",
-        "--color",
-        "never",
-        "--max-columns",
-        String(MAX_LINE),
-        "--max-count",
-        "50",
-      ];
-      if (!caseSensitive) rgArgs.push("-i");
-      if (literal) rgArgs.push("-F");
-      if (include) rgArgs.push("--glob", include);
-      rgArgs.push("--", pattern, searchPath);
+    const rgArgs = [
+      "--line-number",
+      "--no-heading",
+      "--color",
+      "never",
+      "--max-columns",
+      String(MAX_LINE),
+      "--max-count",
+      "50",
+    ];
+    if (!caseSensitive) rgArgs.push("-i");
+    if (literal) rgArgs.push("-F");
+    if (include) rgArgs.push("--glob", include);
+    rgArgs.push("--", pattern, searchPath);
 
-      const result = spawnSync("rg", rgArgs, {
-        cwd: ctx.cwd,
-        encoding: "utf8",
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      if (result.status === 2) {
+    const result = await runRipgrep(rgArgs, { cwd: ctx.cwd, signal: ctx.signal });
+    if (result !== undefined) {
+      if (result.code === 2) {
         throw new Error((result.stderr || "ripgrep failed").trim().slice(0, 1000));
       }
-      const lines = (result.stdout || "")
+      const lines = result.stdout
         .split(/\r?\n/)
         .filter((line) => line.length > 0);
       if (lines.length === 0) return `No matches for ${JSON.stringify(pattern)}.`;

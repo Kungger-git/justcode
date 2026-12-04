@@ -284,3 +284,45 @@ test("provider sends reasoning_effort when configured and can change it", async 
     await server.close();
   }
 });
+
+test("OpenRouter requests carry a sticky session id and cache breakpoints", async () => {
+  const bodies: Array<Record<string, any>> = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, any>);
+    return new Response(
+      JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+  try {
+    const provider = new Provider({
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "test",
+      model: "anthropic/claude-sonnet-4",
+      maxTokens: 64,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    provider.setSessionId("ses_test");
+    await provider.complete([
+      { role: "system", content: "sys" },
+      { role: "user", content: "first" },
+      { role: "assistant", content: "reply" },
+      { role: "user", content: "latest" },
+    ]);
+    const body = bodies[0];
+    assert.equal(body.session_id, "ses_test");
+    assert.deepEqual(body.messages[0].content, [
+      { type: "text", text: "sys", cache_control: { type: "ephemeral" } },
+    ]);
+    assert.deepEqual(body.messages[3].content, [
+      { type: "text", text: "latest", cache_control: { type: "ephemeral" } },
+    ]);
+    // Only the system prefix and newest user turn are marked.
+    assert.equal(typeof body.messages[1].content, "string");
+    assert.equal(typeof body.messages[2].content, "string");
+  } finally {
+    globalThis.fetch = original;
+  }
+});

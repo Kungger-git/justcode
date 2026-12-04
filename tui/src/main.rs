@@ -1,24 +1,20 @@
-mod app;
-mod backend;
-mod protocol;
-mod theme;
-mod ui;
-
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::app::{Action, App, NoticeKind};
-use crate::backend::{Backend, BackendMessage, BackendOptions};
-use crate::theme::Theme;
 use anyhow::{Context, Result};
 use clap::Parser;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, Event as TermEvent, EventStream, MouseEventKind,
+    EnableFocusChange, EnableMouseCapture, Event as TermEvent, EventStream,
+    KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use futures_util::StreamExt;
+use justcode_tui::app::{Action, App, KeyBindings, NoticeKind};
+use justcode_tui::backend::{Backend, BackendMessage, BackendOptions};
+use justcode_tui::theme::Theme;
 use ratatui::DefaultTerminal;
 use tokio::time::{MissedTickBehavior, interval};
 
@@ -50,9 +46,9 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     backend: Option<PathBuf>,
 
-    /// Colour theme: mono, justcode, midnight
-    #[arg(long, default_value = "mono")]
-    theme: String,
+    /// Colour theme: mono, justcode, midnight, light, terminal
+    #[arg(long, value_name = "NAME")]
+    theme: Option<String>,
 
     /// Auto-approve every tool call
     #[arg(short = 'y', long)]
@@ -81,18 +77,24 @@ struct Args {
     /// Resume the most recent session in this directory
     #[arg(short = 'c', long = "continue")]
     continue_session: bool,
+
+    /// Do not capture mouse events (toggle later with the keybinding)
+    #[arg(long)]
+    no_mouse: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
 
-    let theme = Theme::from_name(&args.theme).ok_or_else(|| {
-        anyhow::anyhow!(
-            "unknown theme {:?}; try mono, justcode, or midnight",
-            args.theme
-        )
-    })?;
+    let theme = match args.theme.as_deref() {
+        Some(name) => Theme::from_name(name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown theme {name:?}; try mono, justcode, midnight, light, or terminal"
+            )
+        })?,
+        None => justcode_tui::theme::load_saved().unwrap_or(Theme::MONO),
+    };
 
     let cwd = match args.cwd {
         Some(dir) => dir,
@@ -126,30 +128,20 @@ async fn main() -> Result<()> {
         .context("failed to start the justcode backend")?;
     let mut app = App::new(theme);
     app.cwd = cwd.display().to_string();
+    app.persist_theme = true;
+    app.keybindings = KeyBindings::load_or_create(&cwd);
+    app.mouse_capture = !args.no_mouse;
     if let Action::Command { id, name, args } = app.bootstrap() {
         backend.command(&id, &name, args).await?;
     }
 
     let mut terminal = ratatui::init();
-    if let Err(error) = execute!(
-        io::stdout(),
-        EnableMouseCapture,
-        EnableFocusChange,
-        EnableBracketedPaste
-    ) {
-        ratatui::restore();
-        return Err(error.into());
-    }
+    enable_terminal_features(app.mouse_capture)?;
     install_panic_hook();
 
     let result = run(&mut terminal, &mut app, &mut backend).await;
 
-    let _ = execute!(
-        io::stdout(),
-        DisableBracketedPaste,
-        DisableFocusChange,
-        DisableMouseCapture
-    );
+    disable_terminal_features();
     ratatui::restore();
     backend.close().await;
 
@@ -160,12 +152,54 @@ fn default_editor() -> &'static str {
     if cfg!(windows) { "notepad" } else { "vi" }
 }
 
+fn default_pager() -> &'static str {
+    if cfg!(windows) { "more" } else { "less -R" }
+}
+
+fn enable_terminal_features(mouse: bool) -> Result<()> {
+    let mut stdout = io::stdout();
+    // Keyboard enhancement is what makes Shift+Enter distinguishable from
+    // Enter. Not every terminal implements it, so a rejection must not stop
+    // the TUI from starting.
+    let _ = execute!(
+        stdout,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+    execute!(stdout, EnableFocusChange, EnableBracketedPaste)?;
+    if mouse {
+        execute!(stdout, EnableMouseCapture)?;
+    }
+    Ok(())
+}
+
+fn disable_terminal_features() {
+    let mut stdout = io::stdout();
+    let _ = execute!(
+        stdout,
+        PopKeyboardEnhancementFlags,
+        DisableBracketedPaste,
+        DisableFocusChange,
+        DisableMouseCapture
+    );
+}
+
+fn set_mouse(enabled: bool) -> Result<()> {
+    let mut stdout = io::stdout();
+    if enabled {
+        execute!(stdout, EnableMouseCapture)?;
+    } else {
+        execute!(stdout, DisableMouseCapture)?;
+    }
+    Ok(())
+}
+
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = execute!(
             io::stdout(),
+            PopKeyboardEnhancementFlags,
             DisableBracketedPaste,
             DisableFocusChange,
             DisableMouseCapture,
@@ -175,25 +209,42 @@ fn install_panic_hook() {
     }));
 }
 
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
 async fn run(terminal: &mut DefaultTerminal, app: &mut App, backend: &mut Backend) -> Result<()> {
     let mut events = EventStream::new();
     let mut tick = interval(Duration::from_millis(90));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+    let mut redraw = true;
+    let mut last_draw = Instant::now() - FRAME_INTERVAL;
+
     loop {
-        terminal.draw(|frame| ui::draw(frame, app))?;
+        if redraw {
+            // Coalesce bursts of events into at most ~60 frames per second.
+            let elapsed = last_draw.elapsed();
+            if elapsed < FRAME_INTERVAL {
+                tokio::time::sleep(FRAME_INTERVAL - elapsed).await;
+            }
+            draw_synchronized(terminal, app)?;
+            last_draw = Instant::now();
+            redraw = false;
+            app.needs_redraw = false;
+        }
 
         tokio::select! {
             maybe = events.next() => {
                 match maybe {
                     Some(Ok(TermEvent::Key(key))) => {
                         let action = app.handle_key(key);
+                        redraw = true;
                         if apply(action, app, backend, terminal).await? {
                             break;
                         }
                     }
                     Some(Ok(TermEvent::Paste(text))) => {
                         let action = app.handle_paste(&text);
+                        redraw = true;
                         if apply(action, app, backend, terminal).await? {
                             break;
                         }
@@ -202,41 +253,48 @@ async fn run(terminal: &mut DefaultTerminal, app: &mut App, backend: &mut Backen
                     Some(Ok(TermEvent::FocusLost)) => app.set_focused(false),
                     Some(Ok(TermEvent::Mouse(mouse))) => match mouse.kind {
                         MouseEventKind::ScrollUp => {
-                            app.scroll = app.scroll.saturating_add(3).min(app.max_scroll);
+                            app.scroll_up(3);
+                            redraw = true;
                         }
                         MouseEventKind::ScrollDown => {
-                            app.scroll = app.scroll.saturating_sub(3);
+                            app.scroll_down(3);
+                            redraw = true;
                         }
+                        // Mouse moves are ignored entirely: no redraw, no work.
                         _ => {}
                     },
-                    Some(Ok(TermEvent::Resize(_, _))) => app.invalidate(),
-                    Some(Ok(_)) => {}
+                    Some(Ok(TermEvent::Resize(_, _))) => {
+                        app.invalidate();
+                        redraw = true;
+                    }
                     Some(Err(error)) => {
                         app.notice(NoticeKind::Error, format!("input error: {error}"));
+                        redraw = true;
                     }
                     None => break,
                 }
             }
             message = backend.rx.recv() => {
-                match message {
-                    Some(BackendMessage::Event(event)) => app.on_event(*event),
-                    Some(BackendMessage::ParseError(error)) => {
-                        app.notice(NoticeKind::Warn, format!("protocol: {error}"));
-                    }
-                    Some(BackendMessage::Stderr(line)) => {
-                        app.last_stderr = Some(line);
-                    }
-                    Some(BackendMessage::Closed(reason)) => {
-                        app.on_backend_closed(reason);
-                        break;
-                    }
-                    None => {
-                        app.on_backend_closed("the connection closed".to_string());
+                let mut closed = false;
+                handle_backend(message, app, &mut closed);
+                // Drain everything the backend has already produced so a burst
+                // of stream deltas becomes one frame instead of hundreds.
+                while let Ok(next) = backend.rx.try_recv() {
+                    handle_backend(Some(next), app, &mut closed);
+                    if closed {
                         break;
                     }
                 }
+                redraw = true;
+                if closed {
+                    break;
+                }
             }
-            _ = tick.tick() => app.on_tick(),
+            // The tick only runs while a turn is active.
+            _ = tick.tick(), if app.busy => {
+                app.on_tick();
+                redraw = true;
+            }
         }
 
         if app.should_quit {
@@ -244,6 +302,43 @@ async fn run(terminal: &mut DefaultTerminal, app: &mut App, backend: &mut Backen
         }
     }
 
+    Ok(())
+}
+
+fn handle_backend(message: Option<BackendMessage>, app: &mut App, closed: &mut bool) {
+    match message {
+        Some(BackendMessage::Event(event)) => app.on_event(*event),
+        Some(BackendMessage::ParseError(error)) => {
+            app.notice(NoticeKind::Warn, format!("protocol: {error}"));
+        }
+        Some(BackendMessage::Stderr(line)) => {
+            app.last_stderr = Some(line);
+        }
+        Some(BackendMessage::Closed(reason)) => {
+            app.on_backend_closed(reason);
+            *closed = true;
+        }
+        None => {
+            app.on_backend_closed("the connection closed".to_string());
+            *closed = true;
+        }
+    }
+}
+
+/// Draw inside a terminal synchronized-update block so partial frames never
+/// flash on screen. Fall back to a plain draw if the terminal rejects it.
+fn draw_synchronized(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
+    use crossterm::SynchronizedUpdate;
+
+    let mut stdout = io::stdout();
+    match stdout.sync_update(|_| terminal.draw(|frame| justcode_tui::ui::draw(frame, app))) {
+        Ok(result) => {
+            result?;
+        }
+        Err(_) => {
+            terminal.draw(|frame| justcode_tui::ui::draw(frame, app))?;
+        }
+    }
     Ok(())
 }
 
@@ -263,6 +358,14 @@ async fn apply(
             backend.prompt(&text).await?;
             Ok(false)
         }
+        Action::Queue(text) => {
+            backend.prompt_with_mode(&text, "queue").await?;
+            Ok(false)
+        }
+        Action::Steer(text) => {
+            backend.prompt_with_mode(&text, "steer").await?;
+            Ok(false)
+        }
         Action::Cancel => {
             backend.cancel().await?;
             Ok(false)
@@ -277,6 +380,19 @@ async fn apply(
         }
         Action::ExternalEditor => {
             edit_prompt(app, terminal)?;
+            Ok(false)
+        }
+        Action::OpenPager(text) => {
+            open_pager(app, terminal, &text)?;
+            Ok(false)
+        }
+        Action::SetMouse(enabled) => {
+            if let Err(error) = set_mouse(enabled) {
+                app.notice(
+                    NoticeKind::Warn,
+                    format!("Could not change mouse capture: {error}"),
+                );
+            }
             Ok(false)
         }
     }
@@ -306,23 +422,13 @@ fn edit_prompt(app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
     let args: Vec<&str> = parts.collect();
 
     ratatui::restore();
-    let _ = execute!(
-        io::stdout(),
-        DisableBracketedPaste,
-        DisableFocusChange,
-        DisableMouseCapture
-    );
+    disable_terminal_features();
     let status = std::process::Command::new(program)
         .args(&args)
         .arg(&path)
         .status();
     *terminal = ratatui::init();
-    let _ = execute!(
-        io::stdout(),
-        EnableMouseCapture,
-        EnableFocusChange,
-        EnableBracketedPaste
-    );
+    enable_terminal_features(app.mouse_capture)?;
 
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let _ = std::fs::remove_file(&path);
@@ -339,6 +445,35 @@ fn edit_prompt(app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
     Ok(())
 }
 
+fn open_pager(app: &mut App, terminal: &mut DefaultTerminal, text: &str) -> Result<()> {
+    let path = std::env::temp_dir().join(format!("justcode-pager-{}.txt", std::process::id()));
+    std::fs::write(&path, text).context("could not write the pager file")?;
+
+    let pager = std::env::var("PAGER").unwrap_or_else(|_| default_pager().to_string());
+    let mut parts = pager.split_whitespace();
+    let program = parts.next().unwrap_or("less");
+    let args: Vec<&str> = parts.collect();
+
+    ratatui::restore();
+    disable_terminal_features();
+    let status = std::process::Command::new(program)
+        .args(&args)
+        .arg(&path)
+        .status();
+    *terminal = ratatui::init();
+    enable_terminal_features(app.mouse_capture)?;
+    let _ = std::fs::remove_file(&path);
+
+    if let Err(error) = status {
+        app.notice(
+            NoticeKind::Error,
+            format!("Could not open {pager}: {error}"),
+        );
+    }
+    app.invalidate();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +484,15 @@ mod tests {
             assert_eq!(default_editor(), "notepad");
         } else {
             assert_eq!(default_editor(), "vi");
+        }
+    }
+
+    #[test]
+    fn pager_default_matches_the_platform() {
+        if cfg!(windows) {
+            assert_eq!(default_pager(), "more");
+        } else {
+            assert_eq!(default_pager(), "less -R");
         }
     }
 }

@@ -116,6 +116,30 @@ test("session commands cannot run during a turn and retries arrive as notices", 
     assert.match(String(retry.text), /retrying/i);
 
     child.stdin.write(
+      `${JSON.stringify({ type: "prompt", text: "next task", mode: "queue" })}\n`,
+    );
+    const queued = await waitFor(
+      (event) =>
+        event.type === "queue" &&
+        Array.isArray(event.queued) &&
+        event.queued.includes("next task"),
+      "queued prompt",
+    );
+    assert.deepEqual(queued.steering, []);
+
+    child.stdin.write(
+      `${JSON.stringify({ type: "prompt", text: "focus on failures", mode: "steer" })}\n`,
+    );
+    const steered = await waitFor(
+      (event) =>
+        event.type === "queue" &&
+        Array.isArray(event.steering) &&
+        event.steering.includes("focus on failures"),
+      "steering prompt",
+    );
+    assert.deepEqual(steered.queued, ["next task"]);
+
+    child.stdin.write(
       `${JSON.stringify({
         type: "command",
         id: "req_test",

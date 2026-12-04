@@ -1,27 +1,47 @@
+import type { WebsearchConfig } from "../config.ts";
 import type { ToolSchema } from "../types.ts";
+import { applyPatchTool } from "./apply-patch.ts";
 import { bashTool } from "./bash.ts";
+import { bashKillTool, bashOutputTool } from "./background-tools.ts";
 import { editTool } from "./edit.ts";
 import { globTool } from "./glob.ts";
 import { grepTool } from "./grep.ts";
 import { lsTool } from "./ls.ts";
 import { multieditTool } from "./multiedit.ts";
 import { readTool } from "./read.ts";
+import { skillTool } from "../skills.ts";
+import { createTaskTool } from "./task.ts";
+import type { SubagentFactory } from "./task.ts";
 import { todoTool } from "./todo.ts";
 import type { Tool } from "./types.ts";
+import { createWebsearchTool, webfetchTool } from "./webfetch.ts";
 import { writeTool } from "./write.ts";
 
-export function createTools(): Tool[] {
-  return [
+export interface ToolOptions {
+  websearch?: WebsearchConfig;
+  subagent?: SubagentFactory;
+}
+
+export function createTools(options: ToolOptions = {}): Tool[] {
+  const tools: Tool[] = [
     readTool,
     writeTool,
     editTool,
     multieditTool,
+    applyPatchTool,
     bashTool,
+    bashOutputTool,
+    bashKillTool,
     grepTool,
     globTool,
     lsTool,
+    webfetchTool,
     todoTool,
+    skillTool,
   ];
+  if (options.websearch) tools.push(createWebsearchTool(options.websearch));
+  if (options.subagent) tools.push(createTaskTool(options.subagent));
+  return tools;
 }
 
 export function toolSchemas(tools: Tool[]): ToolSchema[] {
@@ -39,4 +59,4 @@ export function findTool(tools: Tool[], name: string): Tool | undefined {
   return tools.find((tool) => tool.name === name);
 }
 
-export type { Tool, ToolContext } from "./types.ts";
+export type { Tool, ToolContext, ToolOutput, ToolServices } from "./types.ts";

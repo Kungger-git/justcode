@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { atomicWriteFile } from "../atomic.ts";
 import { resolveWorkspacePath } from "./paths.ts";
 import type { Tool } from "./types.ts";
 import { stringArg } from "./types.ts";
@@ -7,7 +7,7 @@ import { stringArg } from "./types.ts";
 export const writeTool: Tool = {
   name: "write",
   description:
-    "Create a file or completely replace its contents. Prefer the edit tool for small changes to existing files. " +
+    "Create a file or completely replace its contents. Prefer the edit or apply_patch tools for small changes to existing files. " +
     "Parent directories are created automatically. Always read an existing file before overwriting it.",
   readOnly: false,
   parameters: {
@@ -33,11 +33,12 @@ export const writeTool: Tool = {
     });
     const existed = existsSync(target);
     if (existed) {
+      ctx.services?.fileState?.assertNotStale(target, requested);
       const previous = readFileSync(target, "utf8");
       if (previous === content) return `${requested} already has exactly that content.`;
     }
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, content, "utf8");
+    atomicWriteFile(target, content);
+    ctx.services?.fileState?.noteWrite(target, content);
     const lines = content === "" ? 0 : content.split("\n").length;
     return existed
       ? `Overwrote ${requested} (${lines} lines, ${Buffer.byteLength(content)} bytes).`

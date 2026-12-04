@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { numberArg, stringArg } from "./types.ts";
+import { numberArg, boolArg, stringArg } from "./types.ts";
 import type { Tool } from "./types.ts";
 
 const MAX_CAPTURE = 512 * 1024;
@@ -140,11 +140,14 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
 }
 
+export { stripAnsi };
+
 export const bashTool: Tool = {
   name: "bash",
   description:
     "Run a shell command in the working directory and return its combined output. " +
     "Use it for builds, tests, git, and file inspection. Commands have a timeout (default 120s). " +
+    "Set run_in_background for long running servers, then use bash_output and bash_kill. " +
     "Avoid interactive commands. Prefer dedicated tools for reading, searching, and editing files.",
   readOnly: false,
   parameters: {
@@ -153,6 +156,10 @@ export const bashTool: Tool = {
       command: { type: "string", description: "Shell command to run" },
       timeout: { type: "number", description: "Timeout in milliseconds (default 120000, max 600000)" },
       description: { type: "string", description: "Short description of what the command does" },
+      run_in_background: {
+        type: "boolean",
+        description: "Start the command without waiting and return a job id",
+      },
     },
     required: ["command"],
     additionalProperties: false,
@@ -168,6 +175,12 @@ export const bashTool: Tool = {
 
     const command = stringArg(args, "command");
     const timeout = Math.min(MAX_TIMEOUT, Math.max(1000, Math.floor(numberArg(args, "timeout", DEFAULT_TIMEOUT))));
+    if (boolArg(args, "run_in_background", false)) {
+      const jobs = ctx.services?.jobs;
+      if (!jobs) throw new Error("Background jobs are not available in this context.");
+      const job = jobs.start(command, { cwd: ctx.cwd, timeoutMs: timeout });
+      return `Started background job ${job.id}.\nUse bash_output to read it and bash_kill to stop it. /ps lists jobs.`;
+    }
     const shell = selectShell();
 
     return await new Promise<string>((resolve, reject) => {

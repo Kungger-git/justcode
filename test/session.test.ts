@@ -38,6 +38,27 @@ test("sessions persist and reload", () => {
   assert.equal(Session.latest(cwd)?.id, session.id);
 });
 
+test("fork copies a session without mutating the original", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-fork-"));
+  const session = Session.create(cwd, "test-model");
+  session.addMessage({ role: "user", content: "keep this" });
+  session.addMessage({ role: "assistant", content: "sure" });
+  session.save();
+
+  const fork = Session.fork(session.id);
+  assert.notEqual(fork.id, session.id);
+  assert.equal(fork.title, "keep this (fork)");
+  assert.equal(fork.cwd, cwd);
+  assert.equal(fork.model, "test-model");
+  assert.deepEqual(fork.messages, session.messages);
+
+  fork.addMessage({ role: "user", content: "only in the fork" });
+  fork.save();
+  const reloaded = Session.load(fork.id);
+  assert.equal(reloaded.messages.length, 3);
+  assert.equal(Session.load(session.id).messages.length, 2);
+});
+
 test("records per-turn usage and clears it on reset", () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "justcode-turns-"));
   const session = Session.create(cwd, "test-model");

@@ -1,9 +1,29 @@
 import type { Config } from "../config.ts";
+import type { ImageAttachment } from "../types.ts";
+import type { FileStateTracker } from "./file-state.ts";
+
+export interface ToolResult {
+  text: string;
+  images?: ImageAttachment[];
+}
+
+export type ToolOutput = string | ToolResult;
+
+export interface ToolServices {
+  fileState?: FileStateTracker;
+  jobs?: import("./background.ts").BackgroundJobs;
+  registry?: import("../models/registry.ts").ModelRegistry;
+  checks?: import("../checks.ts").PostEditChecks;
+  subagent?: import("./task.ts").SubagentFactory;
+  skills?: import("../skills.ts").SkillRegistry;
+  mcp?: unknown;
+}
 
 export interface ToolContext {
   cwd: string;
   config: Config;
   signal?: AbortSignal;
+  services?: ToolServices;
 }
 
 export interface Tool {
@@ -14,7 +34,7 @@ export interface Tool {
   readOnly: boolean;
   /** Tools that do not change the workspace may also run in plan mode. */
   planSafe?: boolean;
-  execute(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
+  execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput>;
   summarize?(args: Record<string, unknown>): string;
 }
 
@@ -53,4 +73,8 @@ export function boolArg(
   if (value === "true") return true;
   if (value === "false") return false;
   return fallback;
+}
+
+export function resultText(output: ToolOutput): string {
+  return typeof output === "string" ? output : output.text;
 }

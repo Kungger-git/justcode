@@ -111,6 +111,22 @@ impl Backend {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        // Node only reads this at startup, and the cache roughly halves cold
+        // module loading. Respect an explicit setting from the environment.
+        if std::env::var_os("NODE_COMPILE_CACHE").is_none() {
+            let cache_home = std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache"))
+                });
+            if let Some(cache_home) = cache_home {
+                command.env(
+                    "NODE_COMPILE_CACHE",
+                    cache_home.join("justcode").join("compile"),
+                );
+            }
+        }
+
         if let Some(model) = options.model.as_deref() {
             command.arg("--model").arg(model);
         }
@@ -231,6 +247,12 @@ impl Backend {
 
     pub async fn prompt(&mut self, text: &str) -> Result<()> {
         self.send(json!({ "type": "prompt", "text": text })).await
+    }
+
+    /// Send a prompt that is queued or steered into the running turn.
+    pub async fn prompt_with_mode(&mut self, text: &str, mode: &str) -> Result<()> {
+        self.send(json!({ "type": "prompt", "text": text, "mode": mode }))
+            .await
     }
 
     pub async fn command(&mut self, id: &str, name: &str, args: Value) -> Result<()> {

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -48,14 +48,51 @@ export function readDotEnv(file: string): DotEnv {
   return values;
 }
 
+interface CachedDotEnv {
+  home: string;
+  cwd: string;
+  homeMtime: number;
+  cwdMtime: number;
+  values: DotEnv;
+}
+
+let cached: CachedDotEnv | undefined;
+
+function mtime(file: string): number {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Values from the home `.env` and then the working directory `.env`.
  * The project file wins over the home file; the real process environment wins
  * over both wherever it is consulted.
+ *
+ * Config loading consults this more than once (once for config, once for the
+ * OpenRouter key). Cache the parsed result and re-read only when a file's
+ * mtime changes.
  */
 export function loadDotEnv(home = homedir(), cwd = process.cwd()): DotEnv {
-  return {
-    ...readDotEnv(path.join(home, ".env")),
-    ...readDotEnv(path.join(cwd, ".env")),
+  const homeFile = path.join(home, ".env");
+  const cwdFile = path.join(cwd, ".env");
+  const homeMtime = mtime(homeFile);
+  const cwdMtime = mtime(cwdFile);
+  if (
+    cached &&
+    cached.home === home &&
+    cached.cwd === cwd &&
+    cached.homeMtime === homeMtime &&
+    cached.cwdMtime === cwdMtime
+  ) {
+    return cached.values;
+  }
+  const values = {
+    ...readDotEnv(homeFile),
+    ...readDotEnv(cwdFile),
   };
+  cached = { home, cwd, homeMtime, cwdMtime, values };
+  return values;
 }

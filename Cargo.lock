@@ -788,6 +788,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tui-markdown",
+ "unicode-width",
 ]
 
 [[package]]

@@ -1,0 +1,44 @@
+justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  ·  Fix retry backo                ● online
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ❯ The retry test in test/provider.test.ts is failing. Can you fix it?
+
+  Let me read the test and the retry helper.
+
+              ╭ permission required ─────────────────────────────────────────────────────────────────────╮
+    ▸ ✓ read  │  tool   edit   src/provider.ts                                                           │
+    │   41  it│╭ preview ───────────────────────────────────────────────────────────────────────────────╮│
+    │   42    ││  --- a/src/provider.ts                                                                 ││
+    │   43    ││  +++ b/src/provider.ts                                                                 ││
+              ││  @@ -118,5 +118,9 @@ async function backoff(attempt: number, response?: Response) {    ││
+  backoff() ig││-   const delay = Math.min(2 ** attempt * 250, 8000);                                   ││
+              ││+   const header = response?.headers.get('retry-after');                                ││
+              ││+   const hinted = header ? Number(header) * 1000 : Number.NaN;                         ││
+    ▸ ✓ edit  ││+   const delay = Number.isFinite(hinted)                                               ││
+              ││+     ? Math.min(hinted, 30_000)                                                        ││
+              ││+     : Math.min(2 ** attempt * 250, 8000);                                             ││
+              ││  await sleep(delay);                                                                   ││
+    118     - ││  }                                                                                     ││
+        118 + ││                                                                                        ││
+        119 + ││                                                                                        ││
+    │ … 5 more││                                                                                        ││
+              ││                                                                                        ││
+              ││                                                                                        ││
+    ▸ ✓ bash  ││                                                                                        ││
+    │ > node -││                                                                                        ││
+    │         ││                                                                                        ││
+    │ ✔ provid│╰────────────────────────────────────────────────────────────────────────────────────────╯│
+    │ ✔ provid│   y  allow once     a  allow for session     n  deny                                     │
+    │ ✔ agent │                                                                                          │
+    │         │                                                                                          │
+    │ … 1 more╰ y once · a always this session · n deny · Esc deny ──────────────────────────────────────╯
+
+  All three tests pass. The fix honours a server-supplied delay, capped at 30s so a bad header cannot stall the agent,
+   and keeps the exponential curve as the fallback.
+
+
+
+╭ message ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Ask anything · / commands · @ files · ! shell                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ PLAN  ready  main*  F2 · F4 · Ctrl+F                 9 msg  ↑21.9k  ↓1.3k  cache 73%  ▰▰▰▰▰▰▱▱▱▱  57%  18.4k/32.0k  $0.

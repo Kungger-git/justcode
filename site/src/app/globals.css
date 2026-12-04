@@ -241,6 +241,42 @@ body {
   --d-selection: #282248;
 }
 
+.demo-root[data-theme="light"] {
+  --d-bg: #faf9f6;
+  --d-panel: #f0eee8;
+  --d-fg: #262a33;
+  --d-dim: #70747e;
+  --d-accent: #1e68be;
+  --d-accent2: #7e49ad;
+  --d-ok: #1d8048;
+  --d-warn: #a0680a;
+  --d-err: #be2f3a;
+  --d-border: #cdcac2;
+  --d-code: #ebe8e0;
+  --d-user: #1e68be;
+  --d-tool: #7e49ad;
+  --d-reason: #7d7b73;
+  --d-selection: #dae2f0;
+}
+
+.demo-root[data-theme="terminal"] {
+  --d-bg: #0b0b0b;
+  --d-panel: #111111;
+  --d-fg: #e0e0e0;
+  --d-dim: #808080;
+  --d-accent: #00d7d7;
+  --d-accent2: #e05ee0;
+  --d-ok: #35d35a;
+  --d-warn: #d7c14a;
+  --d-err: #ef5350;
+  --d-border: #444444;
+  --d-code: #050505;
+  --d-user: #00d7d7;
+  --d-tool: #e05ee0;
+  --d-reason: #808080;
+  --d-selection: #333333;
+}
+
 .demo-scroll {
   scrollbar-color: var(--d-border) transparent;
 }

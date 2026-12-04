@@ -227,10 +227,10 @@ export default function HomePage() {
           </div>
 
           <p className="mt-4 text-center font-mono text-[10px] text-dim">
-            Click the terminal, then try <span className="keycap">Ctrl+K</span>{" "}
-            <span className="keycap">Ctrl+O</span> <span className="keycap">Ctrl+T</span>{" "}
-            <span className="keycap">Shift+Tab</span>. Every response is canned; nothing is sent
-            anywhere.
+            Click the terminal, then try <span className="keycap">F2</span>{" "}
+            <span className="keycap">F4</span> <span className="keycap">Ctrl+F</span>{" "}
+            <span className="keycap">Alt+T</span> <span className="keycap">Shift+Tab</span>. Every
+            response is canned; nothing is sent anywhere.
           </p>
         </div>
       </section>

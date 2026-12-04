@@ -9,9 +9,11 @@ order: 2
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send the message |
-| `Alt+Enter`, `Ctrl+J` | Insert a newline |
+| `Enter` | Send the message; queue it while a turn runs |
+| `Shift+Enter` | Insert a newline (keyboard enhancement) |
+| `Alt+Enter` | Steer the running turn at its next tool boundary |
 | `Esc` | Close a dialog, cancel a request, or clear the composer |
+| `Esc` `Esc` | Open the rewind picker |
 | `Ctrl+C` | Cancel, clear, or quit |
 | `Ctrl+Q` | Quit |
 
@@ -19,10 +21,12 @@ order: 2
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+K` | Command palette |
-| `Ctrl+O` | Model picker |
-| `Ctrl+S` | Session picker |
-| `Ctrl+R` | Search prompt history |
+| `F2` / `Ctrl+Shift+P` | Command palette |
+| `F3` / `Ctrl+Shift+O` | Model picker |
+| `F4` / `Ctrl+Shift+S` | Session picker; `Ctrl+F` forks the highlighted session |
+| `Ctrl+F` / `F5` | Search the transcript |
+| `F1` | Show help |
+| `Alt+R` | Search prompt history |
 | `PageUp` / `PageDown` | Scroll the transcript |
 | Mouse wheel | Scroll the transcript |
 
@@ -33,18 +37,34 @@ order: 2
 | `@` | Attach a workspace file |
 | `!` | Run a shell command directly |
 | `/` | Open the slash-command popup |
-| `Ctrl+G` | Edit the prompt in `$VISUAL` / `$EDITOR` |
+| `Alt+G` | Edit the prompt in `$VISUAL` / `$EDITOR` |
 | `Ctrl+L` | Clear the transcript |
-| `Ctrl+E` | Expand the most recent tool output |
+
+The composer keeps the usual readline/emacs bindings (`Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+U`,
+`Ctrl+W`, `Ctrl+Y`, …). Global actions deliberately avoid them.
 
 ## Modes and display
 
 | Key | Action |
 | --- | --- |
 | `Shift+Tab` | Toggle Plan / Build mode |
-| `Ctrl+P` | Toggle Plan / Build mode |
-| `Ctrl+Y` | Toggle reasoning display |
-| `Ctrl+T` | Cycle colour themes |
+| `Alt+Y` | Show or hide reasoning |
+| `Alt+T` | Cycle colour themes |
+| `Alt+M` | Toggle mouse capture |
+
+## Tool cards
+
+| Key | Action |
+| --- | --- |
+| `Alt+E` | Expand or collapse the focused tool card |
+| `Alt+C` | Copy the focused tool output with OSC 52 |
+| `Alt+O` | Open the focused tool output in `$PAGER` |
+| `Alt+Down` / `Alt+J` | Next tool card |
+| `Alt+Up` / `Alt+K` | Previous tool card |
+| `Alt+Home` / `Alt+End` | Top or bottom of the transcript |
+
+Bindings can be remapped in `~/.config/justcode/keybindings.json` and, per project, in
+`.justcode/keybindings.json`.
 
 ## CLI controls
 
@@ -58,6 +78,6 @@ In `justcode --cli`:
 - Use `@path` to attach a file.
 
 <Callout type="tip" title="Practice in the browser">
-The [interactive demo](/#demo) implements the same shortcuts, including `Ctrl+K`, `Ctrl+O`,
-`Ctrl+T`, and `Shift+Tab`.
+The [interactive demo](/#demo) implements the same shortcuts, including `F2`, `F3`, `F4`,
+`Ctrl+F`, `Esc Esc`, `Alt+T`, and `Shift+Tab`.
 </Callout>

@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use justcode_tui::app::Permission;
+use justcode_tui::app::{Permission, PickerItem, SearchState};
 use justcode_tui::demo::{demo_app, model, session};
 use justcode_tui::{App, Modal, Theme, draw};
 use ratatui::Terminal;
@@ -39,6 +39,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = demo_app();
 
     shoot(&mut terminal, &mut app, &out_dir, "transcript")?;
+
+    // Light theme, transcript search, and the rewind picker are new in this
+    // release, so they get their own reference frames.
+    app.set_theme(Theme::LIGHT);
+    shoot(&mut terminal, &mut app, &out_dir, "light")?;
+    app.set_theme(Theme::MONO);
+
+    app.search = Some(SearchState {
+        query: "Retry".to_string(),
+        matches: vec![0, 3, 5],
+        current: 0,
+    });
+    shoot(&mut terminal, &mut app, &out_dir, "search")?;
+    app.search = None;
+
+    app.show_rewind_picker(vec![
+        PickerItem::new("18", "#18  auto    Dec 04 12:41")
+            .description("after tests passed")
+            .meta("12.4k / 420 out"),
+        PickerItem::new("17", "#17  manual  Dec 04 12:20")
+            .description("before refactor")
+            .meta("10.1k / 380 out"),
+        PickerItem::new("16", "#16  auto    Dec 04 11:58")
+            .description("after provider fix")
+            .meta("9.8k / 350 out"),
+    ]);
+    shoot(&mut terminal, &mut app, &out_dir, "rewind")?;
+    app.modal = None;
 
     app.models = vec![
         model("deepseek/deepseek-v4.1-flash-1017", "Particle 1", 32_000),

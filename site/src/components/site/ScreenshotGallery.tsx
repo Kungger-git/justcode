@@ -30,6 +30,21 @@ const SHOTS = [
     caption: "Slash commands, including custom Markdown ones",
   },
   {
+    src: "/screenshots/search.png",
+    alt: "Transcript search with a match counter",
+    caption: "Transcript search with Ctrl+F",
+  },
+  {
+    src: "/screenshots/rewind.png",
+    alt: "Rewind picker listing checkpoints",
+    caption: "Rewind to an earlier checkpoint with Esc Esc",
+  },
+  {
+    src: "/screenshots/light.png",
+    alt: "The light theme with a bright background",
+    caption: "Light theme for bright terminals",
+  },
+  {
     src: "/screenshots/help.png",
     alt: "Help dialog listing keys and the active connection",
     caption: "Help dialog and connection status",
@@ -63,7 +78,7 @@ export function ScreenshotGallery() {
               src={shot.src}
               alt={shot.alt}
               width={960}
-              height={704}
+              height={748}
               className="w-full border-b border-line transition duration-300 group-hover:brightness-110"
             />
             <span className="block px-3 py-2 text-[11px] leading-snug text-dim">{shot.caption}</span>

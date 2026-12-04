@@ -8,6 +8,7 @@ export function Composer({
   onChange,
   onSubmit,
   onKeyDown,
+  onPaste,
   suggestions,
   suggestionIndex,
   setSuggestionIndex,
@@ -18,6 +19,7 @@ export function Composer({
   onChange: (value: string) => void;
   onSubmit: () => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
   suggestions: Suggestion[];
   suggestionIndex: number;
   setSuggestionIndex: (index: number) => void;
@@ -58,6 +60,7 @@ export function Composer({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           rows={rows}
           spellCheck={false}
           placeholder="Ask anything · / commands · @ files · ! shell"
@@ -67,7 +70,7 @@ export function Composer({
         <button
           type="button"
           onClick={onSubmit}
-          disabled={busy || value.trim() === ""}
+          disabled={value.trim() === ""}
           className="mt-0.5 rounded p-1 text-[var(--d-dim)] transition hover:bg-white/5 hover:text-[var(--d-accent)] disabled:cursor-not-allowed disabled:opacity-30"
           aria-label="Send message"
         >
@@ -82,7 +85,7 @@ export function Composer({
           <span className="text-[var(--d-fg)]/70">!</span> shell
         </span>
         <span className="hidden shrink-0 sm:inline">
-          {busy ? "Esc to cancel" : "Enter to send · Shift+Enter newline"}
+          {busy ? "Enter queues · Esc cancels" : "Enter sends · Shift+Enter newline · Esc Esc rewind"}
         </span>
       </div>
     </div>

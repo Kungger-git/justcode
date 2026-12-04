@@ -1,7 +1,8 @@
 "use client";
 
-import { Check, X, Terminal, Search, Monitor, Clock } from "lucide-react";
+import { Check, X, Terminal, Search, Monitor, Clock, RotateCcw } from "lucide-react";
 import { HELP_KEYS } from "@/lib/demo/data";
+import type { PickerRow } from "@/lib/demo/types";
 import type { Demo } from "./useDemo";
 import { DiffView } from "./DiffView";
 
@@ -51,6 +52,80 @@ function Shell({
         )}
       </div>
     </div>
+  );
+}
+
+function Picker({
+  demo,
+  title,
+  icon,
+  footer,
+  activeKey,
+}: {
+  demo: Demo;
+  title: string;
+  icon: React.ReactNode;
+  footer: string;
+  activeKey?: string;
+}) {
+  const rows = demo.pickerRows;
+  const selected = Math.min(demo.suggestionIndex, Math.max(0, rows.length - 1));
+
+  return (
+    <Shell title={title} icon={icon} onClose={demo.closeModal} footer={footer}>
+      <div className="border-b border-[var(--d-border)] px-3 py-1.5 font-mono text-[10.5px] text-[var(--d-dim)]">
+        <span className="text-[var(--d-accent2)]">filter</span>{" "}
+        <span className="text-[var(--d-fg)]">{demo.pickerFilter}</span>
+        <span className="ml-px inline-block animate-pulse text-[var(--d-accent)]">▊</span>
+      </div>
+
+      <div className="p-2">
+        {rows.length === 0 && (
+          <p className="px-2 py-3 font-mono text-[11px] text-[var(--d-dim)]">No matches.</p>
+        )}
+        {rows.map((row: PickerRow, index: number) => {
+          const isSelected = index === selected;
+          const isActive = activeKey !== undefined && row.key === activeKey;
+          return (
+            <button
+              key={row.key}
+              type="button"
+              onMouseEnter={() => demo.setSuggestionIndex(index)}
+              onClick={() => demo.choosePickerRow(row)}
+              className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition ${
+                isSelected ? "bg-[var(--d-selection)]" : "hover:bg-white/5"
+              }`}
+            >
+              <span
+                className={`w-2 shrink-0 select-none text-[var(--d-accent)] ${
+                  isSelected ? "opacity-100" : "opacity-0"
+                }`}
+              >
+                ▸
+              </span>
+              <span
+                className={`min-w-0 flex-1 truncate font-mono text-[11.5px] ${
+                  isSelected || isActive ? "text-[var(--d-accent)]" : "text-[var(--d-fg)]"
+                }`}
+              >
+                {row.label}
+              </span>
+              {row.description && (
+                <span className="hidden shrink-0 font-mono text-[9.5px] text-[var(--d-dim)] sm:inline">
+                  {row.description}
+                </span>
+              )}
+              {row.meta && (
+                <span className="shrink-0 font-mono text-[9.5px] text-[var(--d-dim)]">
+                  {row.meta}
+                </span>
+              )}
+              {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--d-ok)]" />}
+            </button>
+          );
+        })}
+      </div>
+    </Shell>
   );
 }
 
@@ -129,7 +204,7 @@ export function Modals({ demo }: { demo: Demo }) {
         title="Help & keybindings"
         icon={<Terminal className="h-4 w-4" />}
         onClose={demo.closeModal}
-        footer="Esc closes · the real TUI also supports Ctrl+Q to quit"
+        footer="Esc closes · bindings can be remapped in keybindings.json"
       >
         <div className="grid grid-cols-1 gap-x-6 gap-y-1.5 p-3 sm:grid-cols-2">
           {HELP_KEYS.map(([key, action]) => (
@@ -151,106 +226,46 @@ export function Modals({ demo }: { demo: Demo }) {
 
   if (demo.modal === "models") {
     return (
-      <Shell
+      <Picker
+        demo={demo}
         title="Models"
         icon={<Monitor className="h-4 w-4" />}
-        onClose={demo.closeModal}
-        footer="↑↓ select · Enter choose · the real picker fetches /models"
-      >
-        <div className="p-2">
-          {demo.models.map((m) => {
-            const active = demo.model === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => demo.selectModel(m.id)}
-                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition ${
-                  active ? "bg-[var(--d-accent)]/10" : "hover:bg-white/5"
-                }`}
-              >
-                <span
-                  className={`min-w-0 flex-1 truncate font-mono text-[11.5px] ${
-                    active ? "text-[var(--d-accent)]" : "text-[var(--d-fg)]"
-                  }`}
-                >
-                  {m.id}
-                </span>
-                <span className="shrink-0 font-mono text-[9.5px] text-[var(--d-dim)]">
-                  {m.context} · {m.note}
-                </span>
-                {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--d-ok)]" />}
-              </button>
-            );
-          })}
-        </div>
-      </Shell>
+        activeKey={demo.model}
+        footer="↑↓ move · type to filter · Enter choose · Esc close"
+      />
     );
   }
 
   if (demo.modal === "sessions") {
     return (
-      <Shell
+      <Picker
+        demo={demo}
         title="Sessions"
         icon={<Clock className="h-4 w-4" />}
-        onClose={demo.closeModal}
-        footer="↑↓ select · Enter resume · stored in ~/.local/share/justcode"
-      >
-        <div className="p-2">
-          {demo.sessions.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => demo.selectSession(s.id, s.title)}
-              className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition hover:bg-white/5"
-            >
-              <span className="shrink-0 font-mono text-[10px] text-[var(--d-accent2)]">{s.id}</span>
-              <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--d-fg)]">{s.title}</span>
-              <span className="shrink-0 font-mono text-[9.5px] text-[var(--d-dim)]">
-                {s.age} · {s.tokens}
-              </span>
-            </button>
-          ))}
-        </div>
-      </Shell>
+        footer="↑↓ move · type to filter · Enter resume · Ctrl+F fork · Esc close"
+      />
     );
   }
 
   if (demo.modal === "palette") {
     return (
-      <Shell
+      <Picker
+        demo={demo}
         title="Command palette"
         icon={<Search className="h-4 w-4" />}
-        onClose={demo.closeModal}
-        footer="↑↓ navigate · Enter run · Esc close"
-      >
-        <div className="p-2">
-          {demo.commands.map((c, i) => (
-            <button
-              key={c.name}
-              type="button"
-              onMouseEnter={() => demo.setSuggestionIndex(i)}
-              onClick={() => {
-                demo.setModal(null);
-                void demo.submit(c.name);
-              }}
-              className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition ${
-                i === demo.suggestionIndex ? "bg-[var(--d-accent)]/10" : "hover:bg-white/5"
-              }`}
-            >
-              <span
-                className={`shrink-0 font-mono text-[11.5px] ${
-                  i === demo.suggestionIndex ? "text-[var(--d-accent)]" : "text-[var(--d-fg)]"
-                }`}
-              >
-                {c.name}
-              </span>
-              {c.args && <span className="font-mono text-[10px] text-[var(--d-dim)]">{c.args}</span>}
-              <span className="ml-auto truncate text-[10px] text-[var(--d-dim)]">{c.description}</span>
-            </button>
-          ))}
-        </div>
-      </Shell>
+        footer="↑↓ move · type to filter · Enter run · Esc close"
+      />
+    );
+  }
+
+  if (demo.modal === "rewind") {
+    return (
+      <Picker
+        demo={demo}
+        title="Rewind"
+        icon={<RotateCcw className="h-4 w-4" />}
+        footer="↑↓ move · type to filter · Enter rewind · Esc close"
+      />
     );
   }
 

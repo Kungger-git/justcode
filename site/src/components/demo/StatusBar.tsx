@@ -1,4 +1,4 @@
-import type { Mode, ThemeName } from "@/lib/demo/types";
+import type { Mode, SearchState, ThemeName } from "@/lib/demo/types";
 import { MODE_LABELS } from "@/lib/demo/data";
 
 const MODE_STYLES: Record<Mode, string> = {
@@ -21,6 +21,10 @@ export function StatusBar({
   effort,
   theme,
   busy,
+  elapsed,
+  rate,
+  search,
+  mouseCapture,
 }: {
   mode: Mode;
   yolo: boolean;
@@ -32,6 +36,10 @@ export function StatusBar({
   effort: string;
   theme: ThemeName;
   busy: boolean;
+  elapsed: number;
+  rate: number;
+  search: SearchState | null;
+  mouseCapture: boolean;
 }) {
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--d-border)] bg-[var(--d-panel)] px-3 py-1 font-mono text-[10px] text-[var(--d-dim)]">
@@ -42,6 +50,12 @@ export function StatusBar({
           }`}
         />
         <span className={busy ? "text-[var(--d-warn)]" : "text-[var(--d-fg)]/80"}>{status}</span>
+        {busy && (
+          <>
+            <span>{elapsed.toFixed(1)}s</span>
+            {rate > 0 && <span className="text-[var(--d-accent2)]">{rate.toFixed(0)} tok/s</span>}
+          </>
+        )}
       </span>
 
       <span
@@ -61,12 +75,24 @@ export function StatusBar({
         <span className="text-[var(--d-warn)]">*</span>
       </span>
 
-      <span className="hidden md:inline">Ctrl+K palette</span>
-      <span className="hidden lg:inline">Ctrl+O models</span>
-      <span className="hidden xl:inline">Shift+Tab mode</span>
+      {!busy && !search && (
+        <>
+          <span className="hidden md:inline">F2 palette</span>
+          <span className="hidden lg:inline">F3 models</span>
+          <span className="hidden xl:inline">F4 sessions</span>
+          <span className="hidden xl:inline">Ctrl+F search</span>
+        </>
+      )}
+
+      {search && (
+        <span className="text-[var(--d-warn)]">
+          /{search.query} {search.matches.length === 0 ? "0/0" : `${search.current + 1}/${search.matches.length}`}
+        </span>
+      )}
 
       <span className="ml-auto flex items-center gap-3">
         <span className="hidden sm:inline">{theme}</span>
+        <span className="hidden md:inline">mouse {mouseCapture ? "on" : "off"}</span>
         <span>
           {fmt(input)}↑ {fmt(output)}↓
         </span>

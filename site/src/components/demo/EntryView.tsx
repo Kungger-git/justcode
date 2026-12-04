@@ -14,10 +14,14 @@ const TONES = {
 export function EntryView({
   entry,
   expanded,
+  focused,
+  showReasoning,
   onToggle,
 }: {
   entry: Entry;
   expanded: boolean;
+  focused: boolean;
+  showReasoning: boolean;
   onToggle: () => void;
 }) {
   if (entry.kind === "user") {
@@ -35,9 +39,22 @@ export function EntryView({
 
   if (entry.kind === "reasoning") {
     return (
-      <div className="flex gap-2 border-l-2 border-[var(--d-border)] pl-2 text-[12px] italic leading-relaxed text-[var(--d-reason)]">
-        <span className="not-italic text-[var(--d-accent2)]">∴</span>
-        <span>{entry.text}</span>
+      <div className="space-y-1">
+        <div className="flex items-baseline gap-2 font-mono text-[11.5px]">
+          <span className="text-[var(--d-reason)]">·</span>
+          <span className="font-semibold text-[var(--d-reason)]">
+            {entry.duration ? `Thought for ${entry.duration}` : "Thinking…"}
+          </span>
+          {entry.duration && !showReasoning && (
+            <span className="text-[9.5px] text-[var(--d-border)]">(Alt+Y to show)</span>
+          )}
+        </div>
+        {showReasoning && (
+          <div className="flex gap-2 border-l-2 border-[var(--d-border)] pl-2 text-[12px] italic leading-relaxed text-[var(--d-reason)]">
+            <span className="not-italic text-[var(--d-accent2)]">∴</span>
+            <span>{entry.text}</span>
+          </div>
+        )}
       </div>
     );
   }
@@ -53,5 +70,12 @@ export function EntryView({
     );
   }
 
-  return <ToolCard tool={entry.tool} expanded={expanded} onToggle={onToggle} />;
+  return (
+    <ToolCard
+      tool={entry.tool}
+      expanded={expanded}
+      focused={focused}
+      onToggle={onToggle}
+    />
+  );
 }

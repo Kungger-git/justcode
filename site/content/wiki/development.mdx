@@ -57,7 +57,8 @@ cargo run --manifest-path tui/Cargo.toml --example render_demo
 
 That draws each frame into a `TestBackend`, converts the buffer to SVG, and rasterises it to
 `docs/screenshots/*.png` with `rsvg-convert` (install `librsvg2-bin` if the PNGs are skipped). Edit
-the demo data in `tui/examples/render_demo.rs` to change what the screenshots show.
+the fixtures in `tui/src/demo.rs` to change what the screenshots show; the same fixtures drive
+the `TestBackend` snapshots in `tui/tests/`.
 
 ## Project instructions
 

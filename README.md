@@ -224,8 +224,10 @@ total, workspace only). The `@` popup ranks files with a fuzzy match.
 | Model picker (`F3`) | Permission dialog with a diff preview |
 | ![Session picker](docs/screenshots/sessions.png) | ![Slash-command popup](docs/screenshots/commands.png) |
 | Session picker (`F4`) | Slash-command popup |
-
-![Help dialog listing keys and the active connection](docs/screenshots/help.png)
+| ![Transcript search](docs/screenshots/search.png) | ![Rewind picker](docs/screenshots/rewind.png) |
+| Transcript search (`Ctrl+F`) | Rewind picker (`Esc Esc`) |
+| ![Light theme](docs/screenshots/light.png) | ![Help dialog listing keys and the active connection](docs/screenshots/help.png) |
+| Light theme (`Alt+T`) | Help dialog and connection status |
 
 Themes: `mono` (default, monochrome chrome with colored accents), `justcode`, `midnight`,
 `light` for bright terminals, and `terminal`, which leaves colours to your emulator. Select

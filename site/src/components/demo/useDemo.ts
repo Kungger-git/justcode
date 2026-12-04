@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CHECKPOINTS,
   COMMANDS,
   DEFAULT_MODEL,
   EFFORTS,
@@ -9,26 +10,40 @@ import {
   MODE_LABELS,
   MODELS,
   NEXT_MODE,
+  NEXT_THEME,
   SESSIONS,
+  isThemeName,
   type Command,
 } from "@/lib/demo/data";
 import { matchScenario } from "@/lib/demo/match";
 import { COST_TEXT, TOOLS_TEXT } from "@/lib/demo/scenarios";
 import { COMMANDS_TEXT as CUSTOM_COMMANDS_TEXT } from "@/lib/demo/scenarios";
 import type {
+  Checkpoint,
   Entry,
   Mode,
   ModalKind,
+  PasteChip,
   PermissionChoice,
   PermissionRequest,
+  PickerRow,
+  QueueChip,
   ScenarioStep,
+  SearchState,
   ThemeName,
+  TodoItem,
   Tone,
   Tool,
 } from "@/lib/demo/types";
 
 const INITIAL_ENTRIES: Entry[] = [
   { id: "seed-user", kind: "user", text: "how does the tool loop work?" },
+  {
+    id: "seed-reasoning",
+    kind: "reasoning",
+    text: "The question is about the agent loop itself, so point at src/agent.ts and the permission boundary rather than the TUI.",
+    duration: "1.1s",
+  },
   {
     id: "seed-assistant-1",
     kind: "assistant",
@@ -43,6 +58,7 @@ const INITIAL_ENTRIES: Entry[] = [
       duration: "4ms",
       lines: [
         "src/agent.ts",
+        "src/controller.ts",
         "src/permissions.ts",
         "src/provider.ts",
         "src/session.ts",
@@ -53,7 +69,7 @@ const INITIAL_ENTRIES: Entry[] = [
   {
     id: "seed-assistant-2",
     kind: "assistant",
-    text: "The loop itself is `src/agent.ts`. Writes and shell commands pass through `src/permissions.ts` first, which is how plan mode can block them before they run.",
+    text: "The loop itself is `src/agent.ts`; `src/controller.ts` owns sessions and RPC commands. Writes and shell commands pass through `src/permissions.ts` first, which is how plan mode can block them before they run.",
   },
   {
     id: "seed-notice",
@@ -66,9 +82,107 @@ const INITIAL_ENTRIES: Entry[] = [
 type Usage = { input: number; output: number; cost: number };
 export type Suggestion = { label: string; description: string; insert: string; key: string };
 
+const PASTE_CHARS = 400;
+const PASTE_LINES = 8;
+const ESC_WINDOW_MS = 220;
+
 let seq = 0;
 const uid = (prefix = "e") => `${prefix}-${++seq}`;
 const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+
+/** Subsequence match, with earlier and shorter matches ranking higher. */
+function fuzzyScore(candidate: string, query: string): number {
+  if (!query) return 1;
+  const haystack = candidate.toLowerCase();
+  const needle = query.toLowerCase();
+  let index = 0;
+  let first = -1;
+  for (const char of needle) {
+    const found = haystack.indexOf(char, index);
+    if (found === -1) return -1;
+    if (first === -1) first = found;
+    index = found + 1;
+  }
+  return 1000 - first * 2 - Math.floor((haystack.length - needle.length) / 8);
+}
+
+function entryText(entry: Entry): string {
+  switch (entry.kind) {
+    case "user":
+    case "assistant":
+    case "notice":
+    case "reasoning":
+      return entry.text;
+    case "tool":
+      return [
+        entry.tool.kind,
+        entry.tool.title,
+        ...(entry.tool.calls ?? []).map((call) => call.title),
+        ...(entry.tool.lines ?? []),
+        entry.tool.command ?? "",
+      ].join("\n");
+  }
+}
+
+function toolText(tool: Tool): string {
+  const parts = [tool.kind, tool.title];
+  for (const call of tool.calls ?? []) {
+    parts.push(call.title);
+    if (call.command) parts.push(call.command);
+    if (call.lines) parts.push(...call.lines);
+    if (call.diff) parts.push(...call.diff.lines);
+  }
+  if (tool.command) parts.push(tool.command);
+  if (tool.lines) parts.push(...tool.lines);
+  if (tool.diff) parts.push(...tool.diff.lines);
+  return parts.join("\n");
+}
+
+function createPickerRows(modal: ModalKind, filter: string): PickerRow[] {
+  let rows: PickerRow[] = [];
+  if (modal === "models") {
+    rows = MODELS.map((m) => ({
+      key: m.id,
+      label: m.id,
+      meta: `ctx ${m.context} · ${m.note}`,
+    }));
+  } else if (modal === "sessions") {
+    rows = SESSIONS.map((s) => ({
+      key: s.id,
+      label: s.title,
+      description: s.id,
+      meta: `${s.age} · ${s.tokens}`,
+    }));
+  } else if (modal === "palette") {
+    rows = COMMANDS.map((c: Command) => ({
+      key: c.name,
+      label: c.name + (c.args ? ` ${c.args}` : ""),
+      description: c.description,
+    }));
+  } else if (modal === "rewind") {
+    rows = CHECKPOINTS.map((c) => ({
+      key: c.id,
+      label: c.label,
+      description: c.detail,
+      meta: c.meta,
+    }));
+  }
+
+  const query = filter.trim();
+  if (!query) return rows;
+  return rows
+    .map((row) => ({
+      row,
+      score: Math.max(
+        fuzzyScore(row.label, query),
+        fuzzyScore(row.key, query),
+        row.description ? fuzzyScore(row.description, query) : -1,
+      ),
+    }))
+    .filter((item) => item.score >= 0)
+    .sort((a, b) => b.score - a.score)
+    .map((item) => item.row);
+}
 
 export function useDemo() {
   const [entries, setEntries] = useState<Entry[]>(INITIAL_ENTRIES);
@@ -86,6 +200,16 @@ export function useDemo() {
   const [composer, setComposer] = useState("");
   const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [queued, setQueued] = useState<QueueChip[]>([]);
+  const [steering, setSteering] = useState<QueueChip[]>([]);
+  const [pastes, setPastes] = useState<PasteChip[]>([]);
+  const [search, setSearch] = useState<SearchState | null>(null);
+  const [focusedTool, setFocusedTool] = useState<string | null>(null);
+  const [pickerFilter, setPickerFilter] = useState("");
+  const [elapsed, setElapsed] = useState(0);
+  const [rate, setRate] = useState(0);
+  const [mouseCapture, setMouseCapture] = useState(true);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +223,8 @@ export function useDemo() {
   const reduceMotion = useRef(false);
   const history = useRef<string[]>([]);
   const historyIndex = useRef<number | null>(null);
+  const usageRef = useRef<Usage>(usage);
+  const escTimer = useRef<number | null>(null);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -123,18 +249,40 @@ export function useDemo() {
   }, [showReasoning]);
 
   useEffect(() => {
+    usageRef.current = usage;
+  }, [usage]);
+
+  useEffect(() => {
     const savedTheme = window.localStorage.getItem("justcode.demo.theme");
-    if (savedTheme === "justcode" || savedTheme === "midnight" || savedTheme === "mono") {
-      setTheme(savedTheme);
-    }
+    if (isThemeName(savedTheme)) setTheme(savedTheme);
     if (window.localStorage.getItem("justcode.demo.reasoning") === "1") {
       setShowReasoning(true);
     }
     return () => {
       runCounter.current += 1;
       permissionResolve.current?.("deny");
+      if (escTimer.current !== null) window.clearTimeout(escTimer.current);
     };
   }, []);
+
+  // Tick the spinner so the demo reports elapsed time and output tok/s like
+  // the real status bar.
+  useEffect(() => {
+    if (!busy) {
+      setElapsed(0);
+      setRate(0);
+      return;
+    }
+    const started = performance.now();
+    const startOutput = usageRef.current.output;
+    const timer = window.setInterval(() => {
+      const seconds = (performance.now() - started) / 1000;
+      const output = usageRef.current.output - startOutput;
+      setElapsed(seconds);
+      setRate(seconds > 0.5 && output > 0 ? output / seconds : 0);
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   const scrollToBottom = useCallback(() => {
     const el = transcriptRef.current;
@@ -216,15 +364,23 @@ export function useDemo() {
     async (tool: Tool, run: number) => {
       const id = uid("t");
       lastToolId.current = id;
+      setFocusedTool(id);
       setStatus(`tool · ${tool.kind}`);
-      addEntry({ id, kind: "tool", tool: { ...tool, status: "running", duration: undefined } });
+      addEntry({
+        id,
+        kind: "tool",
+        tool: { ...tool, status: "running", duration: undefined },
+      });
       await sleep(reduceMotion.current ? 40 : 460);
       if (runCounter.current !== run) return;
       setEntries((prev) =>
         prev.map((e) =>
-          e.id === id && e.kind === "tool" ? { ...e, tool: { ...tool, status: "done" } } : e,
+          e.id === id && e.kind === "tool"
+            ? { ...e, tool: { ...tool, status: "done" } }
+            : e,
         ),
       );
+      if (tool.kind === "todo" && tool.todos) setTodos(tool.todos);
     },
     [addEntry],
   );
@@ -260,11 +416,13 @@ export function useDemo() {
             setStatus("streaming");
             await streamText(step.text, run);
             break;
-          case "reasoning":
-            if (reasoningRef.current) {
-              addEntry({ id: uid("r"), kind: "reasoning", text: step.text });
-            }
+          case "reasoning": {
+            const duration =
+              step.duration ??
+              `${Math.max(0.6, step.text.length / 130).toFixed(1)}s`;
+            addEntry({ id: uid("r"), kind: "reasoning", text: step.text, duration });
             break;
+          }
           case "tool":
             await runTool(step.tool, run);
             break;
@@ -298,6 +456,39 @@ export function useDemo() {
     [addAssistant, addEntry, addNotice, askPermission, runTool, streamText],
   );
 
+  const openModels = useCallback(() => {
+    setPickerFilter("");
+    setSuggestionIndex(0);
+    setModal("models");
+    setStatus("models");
+  }, []);
+
+  const openSessions = useCallback(() => {
+    setPickerFilter("");
+    setSuggestionIndex(0);
+    setModal("sessions");
+    setStatus("sessions");
+  }, []);
+
+  const openPalette = useCallback(() => {
+    setPickerFilter("");
+    setSuggestionIndex(0);
+    setModal("palette");
+    setStatus("commands");
+  }, []);
+
+  const openRewind = useCallback(() => {
+    setPickerFilter("");
+    setSuggestionIndex(0);
+    setModal("rewind");
+    setStatus("rewind");
+  }, []);
+
+  const openSearch = useCallback(() => {
+    setSearch({ query: "", matches: [], current: 0 });
+    setStatus("search");
+  }, []);
+
   const handleCommand = useCallback(
     async (input: string, run: number) => {
       const [name, ...rest] = input.split(/\s+/);
@@ -308,20 +499,36 @@ export function useDemo() {
           setModal("help");
           return;
         case "/models":
-          setModal("models");
+          openModels();
           return;
         case "/sessions":
         case "/resume":
-          setModal("sessions");
+          openSessions();
+          return;
+        case "/rewind":
+          openRewind();
           return;
         case "/model":
           if (arg) {
             setModel(arg);
             addNotice(`model → ${arg}`, "ok");
           } else {
-            setModal("models");
+            openModels();
           }
           return;
+        case "/theme": {
+          if (isThemeName(arg)) {
+            setTheme(arg);
+            window.localStorage.setItem("justcode.demo.theme", arg);
+            addNotice(`theme → ${arg}`, "info");
+          } else {
+            const next = NEXT_THEME[theme];
+            setTheme(next);
+            window.localStorage.setItem("justcode.demo.theme", next);
+            addNotice(`theme → ${next}`, "info");
+          }
+          return;
+        }
         case "/plan": {
           const next: Mode = modeRef.current === "plan" ? "build" : "plan";
           setMode(next);
@@ -392,6 +599,11 @@ export function useDemo() {
                 text: "Reviewing the working tree for bugs and missing tests.",
               },
               {
+                type: "reasoning",
+                duration: "0.9s",
+                text: "Check the retry path first: the header can be delta-seconds or an HTTP date.",
+              },
+              {
                 type: "tool",
                 tool: {
                   kind: "bash",
@@ -426,7 +638,13 @@ export function useDemo() {
                   kind: "glob",
                   title: "**/{package.json,Cargo.toml,*.md}",
                   duration: "4ms",
-                  lines: ["package.json", "Cargo.toml", "README.md", "tui/Cargo.toml"],
+                  lines: [
+                    "package.json",
+                    "Cargo.toml",
+                    "README.md",
+                    "tui/Cargo.toml",
+                    "site/package.json",
+                  ],
                 },
               },
               {
@@ -450,7 +668,7 @@ export function useDemo() {
           return;
       }
     },
-    [addAssistant, addNotice, effort, runSteps],
+    [addAssistant, addNotice, effort, openModels, openRewind, openSessions, runSteps, theme],
   );
 
   const handleShell = useCallback(
@@ -459,11 +677,11 @@ export function useDemo() {
       if (!cmd) return;
       let lines: string[] = [];
       if (cmd === "ls") {
-        lines = ["bin  docs  src  test  tui  Cargo.toml  package.json  README.md"];
+        lines = ["bin  docs  site  src  test  tui  Cargo.toml  package.json  README.md"];
       } else if (cmd.startsWith("git status")) {
         lines = [
-          "On branch main",
-          "Your branch is up to date with 'origin/main'.",
+          "On branch master",
+          "Your branch is up to date with 'origin/master'.",
           "",
           "nothing to commit, working tree clean",
         ];
@@ -472,11 +690,11 @@ export function useDemo() {
           "✔ provider honours Retry-After (2014ms)",
           "✔ agent streams tool calls (48ms)",
           "",
-          "ℹ pass 3",
+          "ℹ pass 93",
           "ℹ fail 0",
         ];
       } else if (cmd.startsWith("cargo test")) {
-        lines = ["running 42 tests", "test result: ok. 42 passed; 0 failed"];
+        lines = ["running 66 tests", "test result: ok. 66 passed; 0 failed"];
       } else if (cmd === "pwd") {
         lines = ["/home/dev/justcode"];
       } else {
@@ -492,9 +710,22 @@ export function useDemo() {
 
   const submit = useCallback(
     async (raw: string) => {
-      const input = raw.trim();
-      if (!input || busyRef.current) return;
+      const pasteText = pastes
+        .map((paste) => paste.text.trim())
+        .filter(Boolean)
+        .join("\n\n");
+      const input = [raw.trim(), pasteText].filter(Boolean).join("\n\n");
+      if (!input) return;
+      if (busyRef.current) {
+        setQueued((prev) => [...prev, { id: uid("q"), text: input }]);
+        setComposer("");
+        setPastes([]);
+        setStatus("queued");
+        addNotice("queued · runs when the current turn finishes", "info");
+        return;
+      }
       setComposer("");
+      setPastes([]);
       setSuggestionIndex(0);
       history.current = [input, ...history.current].slice(0, 30);
       historyIndex.current = null;
@@ -517,11 +748,20 @@ export function useDemo() {
           busyRef.current = false;
           setBusy(false);
           setStatus("ready");
+          setSteering([]);
         }
       }
     },
-    [addEntry, handleCommand, handleShell, runSteps],
+    [addEntry, addNotice, handleCommand, handleShell, pastes, runSteps],
   );
+
+  // Drain queued messages once the running turn finishes.
+  useEffect(() => {
+    if (busy || queued.length === 0) return;
+    const [next, ...rest] = queued;
+    setQueued(rest);
+    void submit(next.text);
+  }, [busy, queued, submit]);
 
   const cancel = useCallback(() => {
     runCounter.current += 1;
@@ -532,6 +772,8 @@ export function useDemo() {
     busyRef.current = false;
     setBusy(false);
     setStatus("cancelled");
+    setQueued([]);
+    setSteering([]);
     setEntries((prev) =>
       prev.map((e) =>
         e.kind === "assistant"
@@ -543,6 +785,17 @@ export function useDemo() {
     );
     addNotice("cancelled · Esc again clears the composer", "warn");
   }, [addNotice]);
+
+  const steer = useCallback(
+    (text: string) => {
+      const input = text.trim();
+      if (!input) return;
+      setSteering((prev) => [...prev, { id: uid("s"), text: input }]);
+      setComposer("");
+      addNotice("steering the running turn at its next tool boundary", "info");
+    },
+    [addNotice],
+  );
 
   const answerPermission = useCallback(
     (choice: PermissionChoice) => {
@@ -565,6 +818,8 @@ export function useDemo() {
       return;
     }
     setModal(null);
+    setPickerFilter("");
+    setStatus("ready");
   }, [modal, answerPermission]);
 
   const reset = useCallback(() => {
@@ -579,12 +834,18 @@ export function useDemo() {
     setUsage({ input: 18432, output: 1318, cost: 0.0042 });
     setComposer("");
     setExpanded({});
+    setTodos([]);
+    setQueued([]);
+    setSteering([]);
+    setPastes([]);
+    setSearch(null);
+    setFocusedTool(null);
+    setPickerFilter("");
     setStatus("ready");
   }, [cancel]);
 
   const cycleTheme = useCallback(() => {
-    const next: ThemeName =
-      theme === "justcode" ? "midnight" : theme === "midnight" ? "mono" : "justcode";
+    const next = NEXT_THEME[theme];
     setTheme(next);
     window.localStorage.setItem("justcode.demo.theme", next);
     addNotice(`theme → ${next}`, "info");
@@ -603,23 +864,188 @@ export function useDemo() {
     addNotice(`reasoning display ${next ? "on" : "off"}`, "info");
   }, [addNotice, showReasoning]);
 
-  const toggleTool = useCallback((id: string) => {
-    setExpanded((prev) => ({ ...prev, [id]: prev[id] === false }));
+  // Single tool calls open by default; grouped parallel reads start collapsed
+  // so the grouping, not the file bodies, is what the card communicates.
+  const isExpanded = useCallback(
+    (id: string) => {
+      const entry = entries.find((item) => item.id === id);
+      const fallback =
+        entry === undefined ||
+        entry.kind !== "tool" ||
+        (entry.tool.calls?.length ?? 0) <= 1;
+      return expanded[id] ?? fallback;
+    },
+    [entries, expanded],
+  );
+
+  const toggleTool = useCallback(
+    (id: string) => {
+      setFocusedTool(id);
+      setExpanded((prev) => ({ ...prev, [id]: !isExpanded(id) }));
+    },
+    [isExpanded],
+  );
+
+  const toggleFocusedTool = useCallback(() => {
+    const id = focusedTool ?? lastToolId.current;
+    if (!id) return;
+    setExpanded((prev) => ({ ...prev, [id]: !isExpanded(id) }));
+  }, [focusedTool, isExpanded]);
+
+  const moveToolFocus = useCallback(
+    (delta: number) => {
+      const ids = entries
+        .filter((entry): entry is Extract<Entry, { kind: "tool" }> => entry.kind === "tool")
+        .map((entry) => entry.id);
+      if (ids.length === 0) return;
+      const current = focusedTool ? ids.indexOf(focusedTool) : -1;
+      const next = current === -1 ? 0 : (current + delta + ids.length) % ids.length;
+      setFocusedTool(ids[next]);
+    },
+    [entries, focusedTool],
+  );
+
+  const focusedToolText = useCallback(() => {
+    const id = focusedTool ?? lastToolId.current;
+    const entry = entries.find(
+      (item): item is Extract<Entry, { kind: "tool" }> => item.kind === "tool" && item.id === id,
+    );
+    return entry ? toolText(entry.tool) : null;
+  }, [entries, focusedTool]);
+
+  const copyFocusedTool = useCallback(() => {
+    const text = focusedToolText();
+    if (!text) {
+      addNotice("no tool card to copy", "warn");
+      return;
+    }
+    const clipboard = navigator.clipboard;
+    if (clipboard) void clipboard.writeText(text).catch(() => undefined);
+    addNotice("copied the focused tool output (OSC 52 in the real TUI)", "ok");
+  }, [addNotice, focusedToolText]);
+
+  const openPager = useCallback(() => {
+    const entry = entries.find(
+      (item): item is Extract<Entry, { kind: "tool" }> =>
+        item.kind === "tool" && item.id === (focusedTool ?? lastToolId.current),
+    );
+    addNotice(
+      entry
+        ? `opened ${entry.tool.title} in $PAGER (terminal only)`
+        : "no tool card to open",
+      entry ? "info" : "warn",
+    );
+  }, [addNotice, entries, focusedTool]);
+
+  const addPaste = useCallback(
+    (text: string) => {
+      if (!text) return;
+      const lines = text.split("\n").length;
+      setPastes((prev) => [...prev, { id: uid("paste"), text, lines }]);
+      addNotice(`pasted ${lines} lines · kept as a chip`, "info");
+    },
+    [addNotice],
+  );
+
+  const removePaste = useCallback((id: string) => {
+    setPastes((prev) => prev.filter((paste) => paste.id !== id));
   }, []);
 
-  const toggleLastTool = useCallback(() => {
-    const id = lastToolId.current;
-    if (!id) return;
-    setExpanded((prev) => ({ ...prev, [id]: prev[id] === false }));
+  const jumpToEntry = useCallback((index: number) => {
+    const el = transcriptRef.current?.querySelector(`[data-entry-index="${index}"]`);
+    el?.scrollIntoView({
+      block: "center",
+      behavior: reduceMotion.current ? "auto" : "smooth",
+    });
   }, []);
+
+  const updateSearch = useCallback(
+    (query: string, matches: number[], current: number) => {
+      setSearch({ query, matches, current });
+    },
+    [],
+  );
+
+  const handleSearchKey = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (!search) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSearch(null);
+        setStatus("ready");
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (search.matches.length === 0) return;
+        const current = (search.current + 1) % search.matches.length;
+        updateSearch(search.query, search.matches, current);
+        jumpToEntry(search.matches[current]);
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (search.matches.length === 0) return;
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const current =
+          (search.current + delta + search.matches.length) % search.matches.length;
+        updateSearch(search.query, search.matches, current);
+        jumpToEntry(search.matches[current]);
+        return;
+      }
+      if (e.key === "Backspace") {
+        e.preventDefault();
+        const query = search.query.slice(0, -1);
+        const matches = query
+          ? entries
+              .map((entry, index) =>
+                entryText(entry).toLowerCase().includes(query.toLowerCase()) ? index : -1,
+              )
+              .filter((index) => index >= 0)
+          : [];
+        updateSearch(query, matches, 0);
+        if (matches.length > 0) jumpToEntry(matches[0]);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+        e.preventDefault();
+        const query = search.query + e.key;
+        const matches = entries
+          .map((entry, index) =>
+            entryText(entry).toLowerCase().includes(query.toLowerCase()) ? index : -1,
+          )
+          .filter((index) => index >= 0);
+        updateSearch(query, matches, 0);
+        if (matches.length > 0) jumpToEntry(matches[0]);
+      }
+    },
+    [entries, jumpToEntry, search, updateSearch],
+  );
+
+  const tapEscape = useCallback(() => {
+    if (escTimer.current !== null) {
+      window.clearTimeout(escTimer.current);
+      escTimer.current = null;
+      openRewind();
+      return;
+    }
+    escTimer.current = window.setTimeout(() => {
+      escTimer.current = null;
+      if (busyRef.current) {
+        cancel();
+      } else {
+        setComposer("");
+      }
+    }, ESC_WINDOW_MS);
+  }, [cancel, openRewind]);
 
   const suggestions = useMemo<Suggestion[]>(() => {
-    if (modal) return [];
+    if (modal || search) return [];
     const slash = composer.match(/^\/([a-z-]*)$/i);
     if (slash) {
       const q = slash[1].toLowerCase();
       return COMMANDS.filter((c: Command) => c.name.slice(1).startsWith(q))
-        .slice(0, 7)
+        .slice(0, 8)
         .map((c) => ({
           key: c.name,
           label: c.name + (c.args ? ` ${c.args}` : ""),
@@ -640,7 +1066,7 @@ export function useDemo() {
         }));
     }
     return [];
-  }, [composer, modal]);
+  }, [composer, modal, search]);
 
   const applySuggestion = useCallback(
     (s: Suggestion) => {
@@ -658,6 +1084,7 @@ export function useDemo() {
   const onComposerKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (modal) return;
+      if (search) return; // the root handler owns search input
       if (suggestions.length > 0) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -676,6 +1103,7 @@ export function useDemo() {
           : typed.startsWith("@") && `@${current.key}` === typed;
         if (e.key === "Enter" && exactMatch) {
           e.preventDefault();
+          e.stopPropagation();
           void submit(composer);
           return;
         }
@@ -686,13 +1114,22 @@ export function useDemo() {
         }
       }
 
-      if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.key === "Enter" && e.altKey) {
         e.preventDefault();
+        e.stopPropagation();
+        if (busyRef.current) steer(composer);
+        else setComposer((v) => `${v}\n`);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
         void submit(composer);
         return;
       }
-      if (e.key === "Enter" && (e.altKey || e.shiftKey)) {
+      if (e.key === "Enter" && e.shiftKey) {
         e.preventDefault();
+        e.stopPropagation();
         setComposer((v) => `${v}\n`);
         return;
       }
@@ -702,14 +1139,23 @@ export function useDemo() {
         return;
       }
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         if (suggestions.length > 0) {
           setComposer((v) => v.replace(/@([\w./-]*)$/, "").replace(/^\/[a-z-]*$/i, ""));
         } else {
-          setComposer("");
+          tapEscape();
         }
         return;
       }
-      if ((e.key === "ArrowUp" || e.key === "ArrowDown") && composer === "") {
+      if (
+        (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+        composer === "" &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey
+      ) {
         e.preventDefault();
         const h = history.current;
         if (h.length === 0) return;
@@ -732,96 +1178,292 @@ export function useDemo() {
         }
       }
     },
-    [applySuggestion, composer, modal, submit, suggestions, suggestionIndex],
+    [applySuggestion, composer, modal, search, steer, submit, suggestions, suggestionIndex, tapEscape],
   );
+
+  const onPaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const text = e.clipboardData.getData("text");
+      if (!text) return;
+      if (text.length >= PASTE_CHARS || text.split("\n").length >= PASTE_LINES) {
+        e.preventDefault();
+        addPaste(text);
+      }
+    },
+    [addPaste],
+  );
+
+  const pickerRows = useMemo<PickerRow[]>(
+    () => createPickerRows(modal, pickerFilter),
+    [modal, pickerFilter],
+  );
+
+  const selectModel = useCallback(
+    (id: string) => {
+      setModel(id);
+      setModal(null);
+      setPickerFilter("");
+      addNotice(`model → ${id}`, "ok");
+      setStatus("ready");
+    },
+    [addNotice],
+  );
+
+  const selectSession = useCallback(
+    (id: string, title: string) => {
+      setModal(null);
+      setPickerFilter("");
+      addNotice(`resumed ${id} · ${title}`, "ok");
+      setStatus("ready");
+    },
+    [addNotice],
+  );
+
+  const forkSession = useCallback(
+    (id: string, title: string) => {
+      setModal(null);
+      setPickerFilter("");
+      addNotice(`forked ${id} · ${title} (fork)`, "ok");
+      setStatus("ready");
+    },
+    [addNotice],
+  );
+
+  const selectCheckpoint = useCallback(
+    (checkpoint: Checkpoint) => {
+      setModal(null);
+      setPickerFilter("");
+      setEntries((prev) => prev.slice(0, checkpoint.entries));
+      setSearch(null);
+      setStatus("ready");
+      addNotice(`rewound to ${checkpoint.label} · ${checkpoint.detail}`, "ok");
+    },
+    [addNotice],
+  );
+
+  const choosePickerRow = useCallback(
+    (row: PickerRow) => {
+      if (modal === "models") {
+        selectModel(row.key);
+      } else if (modal === "sessions") {
+        selectSession(row.key, row.label);
+      } else if (modal === "rewind") {
+        const checkpoint = CHECKPOINTS.find((item) => item.id === row.key);
+        if (checkpoint) selectCheckpoint(checkpoint);
+      } else if (modal === "palette") {
+        setModal(null);
+        setPickerFilter("");
+        void submit(row.key);
+      }
+    },
+    [modal, selectCheckpoint, selectModel, selectSession, submit],
+  );
+
+  const scrollTranscript = useCallback((top: boolean) => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    el.scrollTo({
+      top: top ? 0 : el.scrollHeight,
+      behavior: reduceMotion.current ? "auto" : "smooth",
+    });
+  }, []);
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      const code = e.code.toLowerCase();
       const mod = e.metaKey || e.ctrlKey;
+      const alt = e.altKey;
+      // macOS Option+letter can produce a symbol in e.key, so fall back to
+      // the physical key code for Alt chords.
+      const altLetter = (letter: string) =>
+        alt && (key === letter || code === `key${letter}`);
 
-      if (modal === "palette") {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setSuggestionIndex((i) => (i + 1) % COMMANDS.length);
-        } else if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setSuggestionIndex((i) => (i - 1 + COMMANDS.length) % COMMANDS.length);
-        } else if (e.key === "Enter") {
-          e.preventDefault();
-          const cmd = COMMANDS[suggestionIndex] ?? COMMANDS[0];
-          setModal(null);
-          void submit(cmd.name);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          setModal(null);
-        }
+      if (search) {
+        handleSearchKey(e);
         return;
       }
 
       if (modal === "permission") {
-        if (e.key.toLowerCase() === "y") {
+        if (key === "y") {
           e.preventDefault();
           answerPermission("allow");
-        } else if (e.key.toLowerCase() === "a") {
+        } else if (key === "a") {
           e.preventDefault();
           answerPermission("allow-session");
-        } else if (e.key.toLowerCase() === "n" || e.key === "Escape") {
+        } else if (key === "n" || e.key === "Escape") {
           e.preventDefault();
           answerPermission("deny");
         }
         return;
       }
 
-      if (modal) {
-        if (e.key === "Escape") {
+      if (modal === "help") {
+        if (e.key === "Escape" || e.key === "F1") {
           e.preventDefault();
           setModal(null);
+          setStatus("ready");
         }
         return;
       }
 
-      if (mod && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setSuggestionIndex(0);
-        setModal("palette");
+      if (modal) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setSuggestionIndex((i) =>
+            pickerRows.length === 0 ? 0 : (i + 1) % pickerRows.length,
+          );
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setSuggestionIndex((i) =>
+            pickerRows.length === 0 ? 0 : (i - 1 + pickerRows.length) % pickerRows.length,
+          );
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const row = pickerRows[Math.min(suggestionIndex, pickerRows.length - 1)];
+          if (row) choosePickerRow(row);
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          setPickerFilter((value) => value.slice(0, -1));
+          setSuggestionIndex(0);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          if (pickerFilter) {
+            setPickerFilter("");
+            setSuggestionIndex(0);
+          } else {
+            closeModal();
+          }
+          return;
+        }
+        if (mod && key === "f" && modal === "sessions") {
+          e.preventDefault();
+          const row = pickerRows[Math.min(suggestionIndex, pickerRows.length - 1)];
+          if (row) forkSession(row.key, row.label);
+          return;
+        }
+        if (!mod && !alt && e.key.length === 1) {
+          e.preventDefault();
+          setPickerFilter((value) => value + e.key);
+          setSuggestionIndex(0);
+          return;
+        }
         return;
       }
-      if (mod && e.key.toLowerCase() === "o") {
+
+      if (mod && key === "f") {
         e.preventDefault();
-        setModal("models");
+        openSearch();
         return;
       }
-      if (mod && e.key.toLowerCase() === "s") {
+      if (e.key === "F5") {
         e.preventDefault();
-        setModal("sessions");
+        openSearch();
         return;
       }
-      if (mod && e.key.toLowerCase() === "t") {
+      if (e.key === "F1") {
+        e.preventDefault();
+        setModal("help");
+        setStatus("help");
+        return;
+      }
+      if (e.key === "F2" || (mod && e.shiftKey && key === "p")) {
+        e.preventDefault();
+        openPalette();
+        return;
+      }
+      if (e.key === "F3" || (mod && e.shiftKey && key === "o")) {
+        e.preventDefault();
+        openModels();
+        return;
+      }
+      if (e.key === "F4" || (mod && e.shiftKey && key === "s")) {
+        e.preventDefault();
+        openSessions();
+        return;
+      }
+      if (mod && key === "q") {
+        e.preventDefault();
+        addNotice("Ctrl+Q quits the real TUI. The browser demo stays open.", "info");
+        return;
+      }
+      if (altLetter("t")) {
         e.preventDefault();
         cycleTheme();
         return;
       }
-      if (mod && e.key.toLowerCase() === "l") {
-        e.preventDefault();
-        setEntries([]);
-        addNotice("transcript cleared", "info");
-        return;
-      }
-      if (mod && e.key.toLowerCase() === "y") {
+      if (altLetter("y")) {
         e.preventDefault();
         toggleReasoning();
         return;
       }
-      if (mod && e.key.toLowerCase() === "e") {
+      if (altLetter("m")) {
         e.preventDefault();
-        toggleLastTool();
+        const next = !mouseCapture;
+        setMouseCapture(next);
+        addNotice(`mouse capture ${next ? "on" : "off"}`, "info");
         return;
       }
-      if (mod && e.key.toLowerCase() === "p") {
+      if (altLetter("e")) {
         e.preventDefault();
-        const next: Mode = mode === "plan" ? "build" : "plan";
-        setMode(next);
-        addNotice(`mode → ${MODE_LABELS[next]}`, next === "plan" ? "warn" : "ok");
+        toggleFocusedTool();
+        return;
+      }
+      if (altLetter("c")) {
+        e.preventDefault();
+        copyFocusedTool();
+        return;
+      }
+      if (altLetter("o")) {
+        e.preventDefault();
+        openPager();
+        return;
+      }
+      if (altLetter("r")) {
+        e.preventDefault();
+        addNotice(
+          "prompt history: press ↑ at an empty composer, or Alt+R in the real TUI",
+          "info",
+        );
+        return;
+      }
+      if (altLetter("g")) {
+        e.preventDefault();
+        addNotice("$EDITOR is only available in the real TUI", "info");
+        return;
+      }
+      if (alt && (key === "j" || code === "keyj" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        moveToolFocus(1);
+        return;
+      }
+      if (alt && (key === "k" || code === "keyk" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        moveToolFocus(-1);
+        return;
+      }
+      if (alt && e.key === "Home") {
+        e.preventDefault();
+        scrollTranscript(true);
+        return;
+      }
+      if (alt && e.key === "End") {
+        e.preventDefault();
+        scrollTranscript(false);
+        return;
+      }
+      if (mod && key === "l") {
+        e.preventDefault();
+        setEntries([]);
+        addNotice("transcript cleared", "info");
         return;
       }
       if (e.key === "Tab" && e.shiftKey) {
@@ -841,47 +1483,41 @@ export function useDemo() {
         return;
       }
       if (e.key === "Escape") {
-        if (busyRef.current) {
-          cancel();
-        } else {
-          setComposer("");
-        }
+        e.preventDefault();
+        tapEscape();
       }
     },
     [
       addNotice,
       answerPermission,
-      cancel,
+      choosePickerRow,
+      closeModal,
+      copyFocusedTool,
       cycleMode,
       cycleTheme,
+      forkSession,
+      handleSearchKey,
       modal,
-      mode,
-      submit,
+      mouseCapture,
+      moveToolFocus,
+      openModels,
+      openPalette,
+      openPager,
+      openSearch,
+      openSessions,
+      pickerFilter,
+      pickerRows,
+      scrollTranscript,
+      search,
       suggestionIndex,
-      toggleLastTool,
+      tapEscape,
+      toggleFocusedTool,
       toggleReasoning,
     ],
   );
 
-  const selectModel = useCallback(
-    (id: string) => {
-      setModel(id);
-      setModal(null);
-      addNotice(`model → ${id}`, "ok");
-      setStatus("ready");
-    },
-    [addNotice],
-  );
-
-  const selectSession = useCallback(
-    (id: string, title: string) => {
-      setModal(null);
-      addNotice(`resumed ${id} · ${title}`, "ok");
-      setStatus("ready");
-    },
-    [addNotice],
-  );
-
+  const searchMatch =
+    search && search.matches.length > 0 ? search.matches[search.current] : undefined;
   const contextPct = Math.min(99, Math.round(((usage.input + usage.output) / 32000) * 100));
 
   return {
@@ -904,9 +1540,25 @@ export function useDemo() {
     suggestionIndex,
     setSuggestionIndex,
     expanded,
+    isExpanded,
     usage,
     contextPct,
+    elapsed,
+    rate,
+    todos,
+    queued,
+    steering,
+    pastes,
+    search,
+    searchMatch,
+    focusedTool,
+    mouseCapture,
+    pickerFilter,
+    setPickerFilter,
+    pickerRows,
+    choosePickerRow,
     submit,
+    steer,
     cancel,
     reset,
     answerPermission,
@@ -916,14 +1568,21 @@ export function useDemo() {
     cycleMode,
     toggleReasoning,
     toggleTool,
-    toggleLastTool,
-    selectModel,
-    selectSession,
+    toggleFocusedTool,
+    moveToolFocus,
+    copyFocusedTool,
+    openPager,
+    addPaste,
+    removePaste,
+    openSearch,
+    openRewind,
     onKeyDown,
     onComposerKeyDown,
+    onPaste,
     models: MODELS,
     sessions: SESSIONS,
     commands: COMMANDS,
+    checkpoints: CHECKPOINTS,
     setModal,
   };
 }

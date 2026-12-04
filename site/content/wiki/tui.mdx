@@ -10,14 +10,16 @@ background; the connection dot in the header turns green when `/models` responds
 
 ![justcode TUI showing a fix, an inline diff, and a passing test run](/screenshots/transcript.png)
 
+![Transcript search with a match counter](/screenshots/search.png)
+
 ## Layout
 
 | Region | What it shows |
 | --- | --- |
 | Header | Version, working directory, model, endpoint, connection dot |
 | Transcript | Markdown responses, reasoning, tool cards, diffs, notices |
-| Composer | Prompt input with `@`, `/`, and `!` popups |
-| Status bar | Mode, git branch, shortcuts, tokens, context, cost, effort |
+| Composer | Prompt input with `@`, `/`, and `!` popups, todo panel, queue and paste chips |
+| Status bar | Mode, spinner with elapsed time and tok/s, git branch, tokens, context, cost |
 
 The transcript scrolls with the mouse wheel or <KeyCap>PageUp</KeyCap>/<KeyCap>PageDown</KeyCap>.
 When a turn finishes while the terminal is unfocused, justcode sends a desktop notification
@@ -25,12 +27,19 @@ When a turn finishes while the terminal is unfocused, justcode sends a desktop n
 
 ## The composer
 
-- <KeyCap>Enter</KeyCap> sends.
-- <KeyCap>Alt</KeyCap>+<KeyCap>Enter</KeyCap> or <KeyCap>Ctrl</KeyCap>+<KeyCap>J</KeyCap> inserts a
-  newline.
-- <KeyCap>Esc</KeyCap> closes a dialog, cancels a request, or clears the composer.
-- <KeyCap>Ctrl</KeyCap>+<KeyCap>R</KeyCap> searches prompt history.
-- <KeyCap>Ctrl</KeyCap>+<KeyCap>G</KeyCap> edits the prompt in `$VISUAL` / `$EDITOR`.
+- <KeyCap>Enter</KeyCap> sends; while a turn runs it queues the message instead.
+- <KeyCap>Shift</KeyCap>+<KeyCap>Enter</KeyCap> inserts a newline. <KeyCap>Alt</KeyCap>+<KeyCap>Enter</KeyCap>
+  steers the running turn at its next tool boundary.
+- <KeyCap>Esc</KeyCap> closes a dialog, cancels a request, or clears the composer;
+  <KeyCap>Esc</KeyCap> <KeyCap>Esc</KeyCap> opens the rewind picker.
+- <KeyCap>Alt</KeyCap>+<KeyCap>R</KeyCap> searches prompt history.
+- <KeyCap>Alt</KeyCap>+<KeyCap>G</KeyCap> edits the prompt in `$VISUAL` / `$EDITOR`.
+
+The composer keeps the usual readline/emacs bindings. Global actions use function keys and
+<KeyCap>Alt</KeyCap> chords so they never shadow text editing.
+
+Large pastes become one-line chips above the composer, and queued messages run automatically in
+order when the turn finishes. A todo panel appears when the model uses the `todo` tool.
 
 Type `/` for the slash-command popup, `@` to attach a workspace file, or `!` to run a shell command
 directly.
@@ -48,7 +57,7 @@ bash timeout and process-group handling.
 ## Modes
 
 Press <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap> to toggle Plan / Build mode. justcode starts in
-Plan mode. <KeyCap>Ctrl</KeyCap>+<KeyCap>P</KeyCap> toggles it directly.
+Plan mode.
 
 | Mode | Behaviour |
 | --- | --- |
@@ -67,28 +76,48 @@ for the session**, or **deny**.
 The status bar shows:
 
 - The current mode (`PLAN`, `BUILD`, `YOLO`) and reasoning effort.
+- A spinner, elapsed time, and output tok/s while a turn runs.
 - The git branch, with `*` when tracked files have changes.
 - An estimated session cost when `pricing` is configured.
-- Token totals and context usage.
+- Token totals, cache hit rate, and context usage.
+- A `/query n/m` counter while transcript search is open.
 
 ## Themes
 
-Three themes ship with the TUI: `mono` (default, monochrome chrome with colored accents),
-`justcode`, and `midnight`. Select one with
-`--theme` or cycle with <KeyCap>Ctrl</KeyCap>+<KeyCap>T</KeyCap>. The interactive demo on the home
-page uses the same palettes.
+Five themes ship with the TUI: `mono` (default, monochrome chrome with colored accents),
+`justcode`, `midnight`, `light` for bright terminals, and `terminal`, which leaves colours to the
+emulator. Select one with `--theme` or cycle with <KeyCap>Alt</KeyCap>+<KeyCap>T</KeyCap>. The
+choice is saved to `~/.config/justcode/config.json`, and the interactive demo on the home page
+uses the same palettes.
+
+![The light theme](/screenshots/light.png)
+
+## Tool cards, search, and rewind
+
+Tool cards are focusable. Consecutive parallel reads collapse into one card with a row per file;
+diffs render with line numbers and word highlights. Use <KeyCap>Alt</KeyCap>+<KeyCap>E</KeyCap> to
+expand, <KeyCap>Alt</KeyCap>+<KeyCap>C</KeyCap> to copy with OSC 52, and
+<KeyCap>Alt</KeyCap>+<KeyCap>O</KeyCap> to open the output in `$PAGER`.
+
+<KeyCap>Ctrl</KeyCap>+<KeyCap>F</KeyCap> searches the transcript, with a match counter and
+`Enter`/`↑`/`↓` to move between hits. <KeyCap>Esc</KeyCap> <KeyCap>Esc</KeyCap> opens the rewind
+picker, which restores the transcript and session to an earlier checkpoint.
 
 ## Dialogs
 
 | Shortcut | Dialog |
 | --- | --- |
-| <KeyCap>Ctrl</KeyCap>+<KeyCap>K</KeyCap> | Command palette |
-| <KeyCap>Ctrl</KeyCap>+<KeyCap>O</KeyCap> | Model picker |
-| <KeyCap>Ctrl</KeyCap>+<KeyCap>S</KeyCap> | Session picker |
-| <KeyCap>Ctrl</KeyCap>+<KeyCap>R</KeyCap> | Prompt history search |
-| <KeyCap>Ctrl</KeyCap>+<KeyCap>E</KeyCap> | Expand the most recent tool output |
+| <KeyCap>F2</KeyCap> / <KeyCap>Ctrl</KeyCap>+<KeyCap>Shift</KeyCap>+<KeyCap>P</KeyCap> | Command palette |
+| <KeyCap>F3</KeyCap> / <KeyCap>Ctrl</KeyCap>+<KeyCap>Shift</KeyCap>+<KeyCap>O</KeyCap> | Model picker |
+| <KeyCap>F4</KeyCap> / <KeyCap>Ctrl</KeyCap>+<KeyCap>Shift</KeyCap>+<KeyCap>S</KeyCap> | Session picker; <KeyCap>Ctrl</KeyCap>+<KeyCap>F</KeyCap> forks |
+| <KeyCap>F1</KeyCap> | Help |
+| <KeyCap>Esc</KeyCap> <KeyCap>Esc</KeyCap> | Rewind picker |
+
+Every picker shares the same fuzzy filter: type to narrow, <KeyCap>↑</KeyCap>/<KeyCap>↓</KeyCap> to
+move, and <KeyCap>Enter</KeyCap> to choose.
 
 ![Model picker](/screenshots/models.png)
+![Rewind picker](/screenshots/rewind.png)
 
 ## Backend override
 

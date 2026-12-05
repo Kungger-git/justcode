@@ -43,6 +43,19 @@ export interface RewindResult {
   partial: boolean;
 }
 
+export interface RewindPreview {
+  checkpoint: CheckpointSummary;
+  /** Every path that restoring this checkpoint would change. */
+  files: string[];
+  warnings: string[];
+}
+
+interface RewindPlan extends RewindPreview {
+  target: CheckpointRecord;
+  preImages: Map<string, CheckpointFile>;
+  currentTree?: string;
+}
+
 export interface CheckpointManagerOptions {
   /** Blob directory. Defaults to <dataDir>/checkpoints/blobs. */
   blobDir?: string;
@@ -231,7 +244,17 @@ export class CheckpointManager implements CheckpointSink {
     );
   }
 
-  rewind(id: number): RewindResult {
+  /** List the files a rewind would change, including edits made outside justcode. */
+  previewRewind(id: number): RewindPreview {
+    const plan = this.planRewind(id);
+    return {
+      checkpoint: plan.checkpoint,
+      files: plan.files,
+      warnings: plan.warnings,
+    };
+  }
+
+  private planRewind(id: number): RewindPlan {
     const target = this.session.getCheckpoint(id);
     if (!target) throw new Error(`Checkpoint not found: ${id}`);
 
@@ -254,9 +277,32 @@ export class CheckpointManager implements CheckpointSink {
       }
     }
 
+    // Snapshot the current work tree so the preview includes changes that did
+    // not go through a file tool, such as shell commands or another editor.
+    const currentTree = this.shadow.snapshotSync();
+    const files = new Set(preImages.keys());
+    if (target.shadowTree && currentTree) {
+      for (const file of this.shadow.changedFiles(target.shadowTree, currentTree)) {
+        files.add(file);
+      }
+    }
+
+    return {
+      checkpoint: summaryFromRecord(target),
+      target,
+      preImages,
+      currentTree,
+      files: [...files].sort(),
+      warnings,
+    };
+  }
+
+  rewind(id: number): RewindResult {
+    const plan = this.planRewind(id);
+    const { target, warnings, preImages, currentTree } = plan;
+
     // Snapshot the current work tree before restoring so this rewind is
     // reversible even for files changed by shell commands.
-    const currentTree = this.shadow.snapshotSync();
     const preRewind = this.session.createCheckpoint({
       kind: "rewind",
       label: `before rewind to #${target.id}`,

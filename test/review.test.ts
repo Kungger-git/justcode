@@ -35,7 +35,7 @@ test("collects unstaged changes and builds a review prompt", () => {
     assert.match(prompt, /Do not modify files/);
     assert.match(prompt, /blocking, important, nit/);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -50,7 +50,7 @@ test("staged reviews ignore unstaged edits", () => {
     assert.match(staged.diff, /\+export const value = 2/);
     assert.doesNotMatch(staged.diff, /value = 3/);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -65,7 +65,7 @@ test("reviews against a base ref and rejects unknown refs", () => {
     assert.match(bundle.diff, /value = 9/);
     assert.throws(() => collectReview(cwd, { base: "nope" }), /Unknown git ref/);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -80,7 +80,7 @@ test("reports an empty review and rejects non-repositories", () => {
     assert.equal(inGitRepository(outside), false);
     assert.throws(() => collectReview(outside), /Not inside a git repository/);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

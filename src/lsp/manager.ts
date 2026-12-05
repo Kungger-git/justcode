@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { LspConfig, LspServerConfig } from "../config.ts";
+import { commandForSpawn, resolveCommand } from "../process.ts";
 import { LspClient } from "./client.ts";
 import type { Diagnostic } from "./client.ts";
 
@@ -96,20 +97,6 @@ const SEVERITY: Record<number, string> = {
   4: "hint",
 };
 
-function which(command: string, env: NodeJS.ProcessEnv): string | undefined {
-  if (path.isAbsolute(command) || command.includes(path.sep)) {
-    return existsSync(command) ? command : undefined;
-  }
-  const directories = (env.PATH ?? env.Path ?? "")
-    .split(path.delimiter)
-    .filter(Boolean);
-  for (const directory of directories) {
-    const candidate = path.join(directory, command);
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
-}
-
 function isRelativeInside(root: string, file: string): boolean {
   const relative = path.relative(root, file);
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
@@ -162,12 +149,14 @@ export class LspManager {
       }
       return existing;
     }
-    const binary = which(server.command, this.env);
+    const binary = resolveCommand(server.command, { env: this.env });
     if (!binary) return undefined;
+    const launch = commandForSpawn(binary, server.args ?? [], { env: this.env });
     const client = new LspClient({
-      command: binary,
-      args: server.args ?? [],
+      command: launch.command,
+      args: launch.args,
       cwd,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
     });
     client.onDiagnostics((uri, diagnostics) => {
       const waiter = this.waits.get(`${server.name}::${uri}`);

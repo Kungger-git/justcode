@@ -731,6 +731,40 @@ export class Controller {
             ? Math.floor(args.id)
             : Number.parseInt(String(args.id ?? ""), 10);
         if (!Number.isFinite(id) || id <= 0) throw new Error("A checkpoint id is required.");
+        const preview = this.checkpoints.previewRewind(id);
+        if (preview.files.length > 0) {
+          if (!this.ui.askPermission) {
+            return {
+              cancelled: true,
+              checkpoint: preview.checkpoint,
+              files: preview.files,
+              warnings: preview.warnings,
+              restored_files: [],
+              removed_files: [],
+              partial: preview.checkpoint.partial,
+              line: "Rewind cancelled: no approval UI is available.",
+            };
+          }
+          const answer = await this.ui.askPermission(
+            "rewind",
+            `restore ${preview.files.length} ${
+              preview.files.length === 1 ? "file" : "files"
+            }`,
+            { checkpoint: id, files: preview.files },
+          );
+          if (answer === "deny") {
+            return {
+              cancelled: true,
+              checkpoint: preview.checkpoint,
+              files: preview.files,
+              warnings: preview.warnings,
+              restored_files: [],
+              removed_files: [],
+              partial: preview.checkpoint.partial,
+              line: "Rewind cancelled.",
+            };
+          }
+        }
         const result = this.checkpoints.rewind(id);
         this.audit.event("checkpoint", {
           action: "rewind",
@@ -747,6 +781,7 @@ export class Controller {
         return {
           checkpoint: result.checkpoint,
           pre_rewind_id: result.preRewindId,
+          files: preview.files,
           restored_files: result.restoredFiles,
           removed_files: result.removedFiles,
           warnings: result.warnings,

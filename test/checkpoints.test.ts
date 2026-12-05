@@ -148,6 +148,8 @@ test("clean git rewind reverts bash changes and is reversible", async () => {
 
   const checkpoint = manager.history(1)[0];
   assert.equal(checkpoint.gitClean, true);
+  const preview = manager.previewRewind(checkpoint.id);
+  assert.deepEqual(preview.files, ["a.txt", "b.txt"]);
   const result = manager.rewind(checkpoint.id);
   assert.equal(readFileSync(path.join(cwd, "a.txt"), "utf8"), "v1\n");
   assert.equal(existsSync(path.join(cwd, "b.txt")), false);

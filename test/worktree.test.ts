@@ -59,7 +59,7 @@ test("creates, finds, and removes a worktree on a prefixed branch", () => {
     assert.equal(removed.path, created.path);
     assert.equal(findWorktree(cwd, config, "feature"), undefined);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -73,7 +73,7 @@ test("refuses to remove the main worktree and rejects invalid names", () => {
     assert.throws(() => worktreePath(cwd, config, ".."), /must contain letters/);
     assert.equal(findWorktree(cwd, config, "missing"), undefined);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -87,6 +87,6 @@ test("dirty worktrees require --force to remove", () => {
     const removed = removeWorktree(cwd, config, "dirty", true);
     assert.equal(removed.name, "dirty");
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

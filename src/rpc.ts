@@ -93,6 +93,12 @@ function previewFor(
       const command = stringArg(args, "command");
       return command ? `$ ${command}` : undefined;
     }
+    if (toolName === "rewind") {
+      const files = Array.isArray(args.files)
+        ? args.files.filter((file): file is string => typeof file === "string")
+        : [];
+      return files.length > 0 ? files.join("\n") : undefined;
+    }
     if (toolName === "write") {
       const requested = stringArg(args, "path");
       const content = stringArg(args, "content");

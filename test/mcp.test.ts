@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -42,6 +42,60 @@ lines.on("line", (line) => {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n");
 });
 `;
+
+/** Create a bare command on PATH that launches the fake MCP server. */
+function bareMcpCommand(cwd: string, script: string): {
+  command: string;
+  env: Record<string, string>;
+} {
+  const bin = path.join(cwd, "bin");
+  mkdirSync(bin, { recursive: true });
+  const existingPath = process.env.PATH ?? process.env.Path ?? "";
+  if (process.platform === "win32") {
+    writeFileSync(
+      path.join(bin, "fake-mcp.cmd"),
+      `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+    );
+    return {
+      command: "fake-mcp",
+      env: {
+        PATH: `${bin};${existingPath}`,
+        PATHEXT: process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM",
+      },
+    };
+  }
+  const executable = path.join(bin, "fake-mcp");
+  writeFileSync(
+    executable,
+    `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+  );
+  chmodSync(executable, 0o755);
+  return { command: "fake-mcp", env: { PATH: `${bin}:${existingPath}` } };
+}
+
+test("MCP manager resolves a bare command name on PATH", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-mcp-path-"));
+  const script = path.join(cwd, "server.cjs");
+  writeFileSync(script, SERVER);
+  const bare = bareMcpCommand(cwd, script);
+
+  const manager = new McpManager({
+    fake: {
+      transport: "stdio",
+      command: bare.command,
+      args: [],
+      env: bare.env,
+    },
+  });
+  try {
+    const states = await manager.discover();
+    assert.equal(states[0].connected, true, states[0].error);
+    assert.equal(await manager.call("fake", "echo", { text: "bare" }), "echo:bare");
+  } finally {
+    manager.close();
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
 
 test("MCP manager starts a stdio server, lists tools, and calls one", async () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "justcode-mcp-"));

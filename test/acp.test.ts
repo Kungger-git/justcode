@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { terminateProcess } from "../src/process.ts";
 import { startMockServer } from "./mock-server.ts";
 
 interface AcpClient {
@@ -17,7 +18,7 @@ interface AcpClient {
     predicate: (notification: { method: string; params: any }) => boolean,
     timeoutMs?: number,
   ): Promise<{ method: string; params: any }>;
-  close(): void;
+  close(): Promise<void>;
 }
 
 function startClient(cwd: string, baseUrl: string): AcpClient {
@@ -118,9 +119,9 @@ function startClient(cwd: string, baseUrl: string): AcpClient {
         waiters.push(wake);
       });
     },
-    close() {
+    async close() {
       child.stdin.end();
-      child.kill();
+      await terminateProcess(child);
     },
   };
 }
@@ -182,11 +183,11 @@ test("ACP initialize, session/new, prompt, and close", async () => {
     });
     assert.ok(closed.result);
   } finally {
-    client.close();
+    await client.close();
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
-    rmSync(data, { recursive: true, force: true });
-    rmSync(config, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(config, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -197,7 +198,7 @@ test("ACP returns a JSON-RPC error for unknown methods", async () => {
     const response = await client.request("nope/nothing", {});
     assert.match(response.error.message, /Unsupported ACP method/);
   } finally {
-    client.close();
-    rmSync(cwd, { recursive: true, force: true });
+    await client.close();
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

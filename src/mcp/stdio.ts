@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { McpServerConfig } from "../config.ts";
+import { commandForSpawn, killProcessTree, resolveCommand } from "../process.ts";
 import type { McpTransport } from "./types.ts";
 
 const DEFAULT_TIMEOUT = 60_000;
@@ -21,11 +22,15 @@ export class StdioMcpTransport implements McpTransport {
 
   constructor(config: McpServerConfig) {
     if (!config.command) throw new Error("MCP stdio server needs a command.");
-    this.child = spawn(config.command, config.args ?? [], {
+    const env = { ...process.env, ...(config.env ?? {}) };
+    const binary = resolveCommand(config.command, { env }) ?? config.command;
+    const launch = commandForSpawn(binary, config.args ?? [], { env });
+    this.child = spawn(launch.command, launch.args, {
       cwd: config.cwd,
-      env: { ...process.env, ...(config.env ?? {}) },
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
     });
     this.child.on("error", (error) => this.fail(error));
     this.child.on("exit", () => this.fail(new Error("MCP server exited.")));
@@ -103,11 +108,7 @@ export class StdioMcpTransport implements McpTransport {
     if (this.closed) return;
     this.closed = true;
     this.fail(new Error("MCP server was closed."));
-    try {
-      this.child.kill();
-    } catch {
-      // Already gone.
-    }
+    killProcessTree(this.child);
   }
 
   private fail(error: Error): void {

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { commandForSpawn, killProcessTree } from "../process.ts";
 
 interface JsonRpcMessage {
   jsonrpc?: string;
@@ -46,11 +47,15 @@ export class LspClient {
     command: string;
     args: string[];
     cwd: string;
+    windowsVerbatimArguments?: boolean;
   }) {
-    this.child = spawn(options.command, options.args, {
+    const launch = commandForSpawn(options.command, options.args);
+    this.child = spawn(launch.command, launch.args, {
       cwd: options.cwd,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      windowsVerbatimArguments:
+        options.windowsVerbatimArguments ?? launch.windowsVerbatimArguments,
     });
     this.child.stdout?.on("data", (chunk: Buffer) => this.onData(chunk));
     this.child.stderr?.on("data", (chunk: Buffer) => {
@@ -123,24 +128,7 @@ export class LspClient {
     } catch {
       // Ignore.
     }
-    const pid = this.child.pid;
-    if (pid !== undefined && process.platform !== "win32") {
-      try {
-        process.kill(-pid, "SIGTERM");
-      } catch {
-        try {
-          this.child.kill("SIGTERM");
-        } catch {
-          // Ignore.
-        }
-      }
-    } else {
-      try {
-        this.child.kill();
-      } catch {
-        // Ignore.
-      }
-    }
+    killProcessTree(this.child);
   }
 
   private send(message: JsonRpcMessage): void {

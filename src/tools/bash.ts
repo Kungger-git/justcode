@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import path from "node:path";
 import { checkInstallCommand } from "../package-check.ts";
+import { commandCandidates, platformPath } from "../process.ts";
 import { sandboxForShell, takeSandboxNotice } from "../sandbox.ts";
 import { numberArg, boolArg, stringArg } from "./types.ts";
 import type { Tool } from "./types.ts";
@@ -17,48 +17,75 @@ export interface ShellSpec {
   powershell: boolean;
 }
 
-function executableCandidates(
-  command: string,
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv,
-): string[] {
-  if (path.isAbsolute(command) || command.includes(path.sep)) return [command];
-  if (platform === "win32" && command.includes("/")) return [command];
-
-  const directories = (env.PATH ?? env.Path ?? "")
-    .split(path.delimiter)
-    .filter((directory) => directory.length > 0);
-  if (platform !== "win32") {
-    return directories.map((directory) => path.join(directory, command));
-  }
-
-  const extensions = (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
-    .split(";")
-    .filter((extension) => extension.length > 0);
-  return directories.flatMap((directory) => {
-    const lower = command.toLowerCase();
-    return extensions.map((extension) =>
-      path.join(
-        directory,
-        lower.endsWith(extension.toLowerCase()) ? command : command + extension,
-      ),
-    );
-  });
-}
-
 function shellExists(
   command: string,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  return executableCandidates(command, platform, env).some((candidate) =>
+  return commandCandidates(command, { platform, env }).some((candidate) =>
     existsSync(candidate),
   );
 }
 
+/** The bash.exe bundled with Windows is WSL and cannot run normal commands. */
+function isWslBash(command: string): boolean {
+  return /[\\/]system32[\\/]bash\.exe$/i.test(command);
+}
+
+function gitBashCandidates(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  exists: (candidate: string) => boolean,
+): string[] {
+  if (platform !== "win32") return [];
+  const paths = platformPath(platform);
+  const roots = [
+    env.ProgramFiles,
+    env.ProgramW6432,
+    env["ProgramFiles(x86)"],
+    env.LOCALAPPDATA ? paths.join(env.LOCALAPPDATA, "Programs") : undefined,
+    "C:\\Program Files",
+    "C:\\Program Files (x86)",
+  ].filter((root): root is string => Boolean(root));
+
+  const candidates = roots.flatMap((root) => [
+    paths.join(root, "Git", "bin", "bash.exe"),
+    paths.join(root, "Git", "usr", "bin", "bash.exe"),
+  ]);
+
+  // If git is already on PATH, its install root usually contains bash too.
+  const git = commandCandidates("git", { platform, env }).find(exists);
+  if (git) {
+    const directory = paths.dirname(git);
+    const root = paths.basename(directory).toLowerCase() === "cmd"
+      ? paths.dirname(directory)
+      : directory;
+    candidates.push(
+      paths.join(root, "bin", "bash.exe"),
+      paths.join(root, "usr", "bin", "bash.exe"),
+    );
+  }
+
+  return [...new Set(candidates)];
+}
+
+function resolveShellCandidate(
+  candidate: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  exists: (candidate: string) => boolean,
+): { command: string; actual: string } | undefined {
+  const paths = platformPath(platform);
+  const actual = commandCandidates(candidate, { platform, env }).find(exists);
+  if (exists(candidate)) return { command: candidate, actual: actual ?? candidate };
+  if (!actual) return undefined;
+  return { command: actual, actual };
+}
+
 /**
- * Pick a shell in a predictable order: $SHELL, bash, then PowerShell on
- * Windows (or /bin/sh elsewhere). Tests can inject `exists`.
+ * Pick a shell in a predictable order: $SHELL, Git Bash, bash, then PowerShell
+ * on Windows (or /bin/sh elsewhere). WSL's System32 bash.exe is skipped. Tests
+ * can inject `exists`.
  */
 export function selectShell(
   platform: NodeJS.Platform = process.platform,
@@ -69,13 +96,16 @@ export function selectShell(
   const candidates: string[] = [];
   const configured = env.SHELL?.trim();
   if (configured) candidates.push(configured);
+  if (platform === "win32") candidates.push(...gitBashCandidates(platform, env, exists));
   candidates.push("bash");
-  if (platform === "win32") candidates.push("powershell");
+  if (platform === "win32") candidates.push("powershell", "pwsh");
   else candidates.push("/bin/sh");
 
   for (const candidate of candidates) {
-    if (!exists(candidate)) continue;
-    const name = path.basename(candidate).toLowerCase();
+    const resolved = resolveShellCandidate(candidate, platform, env, exists);
+    if (!resolved) continue;
+    if (platform === "win32" && isWslBash(resolved.actual)) continue;
+    const name = platformPath(platform).basename(resolved.command).toLowerCase();
     if (
       name === "powershell" ||
       name === "powershell.exe" ||
@@ -83,12 +113,12 @@ export function selectShell(
       name === "pwsh.exe"
     ) {
       return {
-        command: candidate,
+        command: resolved.command,
         args: ["-NoProfile", "-Command"],
         powershell: true,
       };
     }
-    return { command: candidate, args: ["-c"], powershell: false };
+    return { command: resolved.command, args: ["-c"], powershell: false };
   }
 
   return platform === "win32"

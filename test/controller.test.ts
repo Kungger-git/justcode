@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import type { AgentUI } from "../src/agent.ts";
 import { createArgs } from "../src/args.ts";
 import { Controller } from "../src/controller.ts";
 import { startMockServer } from "./mock-server.ts";
@@ -11,7 +12,12 @@ import { startMockServer } from "./mock-server.ts";
 process.env.XDG_DATA_HOME = mkdtempSync(path.join(tmpdir(), "justcode-controller-data-"));
 process.env.XDG_CONFIG_HOME = mkdtempSync(path.join(tmpdir(), "justcode-controller-config-"));
 
-function controllerFor(cwd: string, baseUrl: string, plan = false): Controller {
+function controllerFor(
+  cwd: string,
+  baseUrl: string,
+  plan = false,
+  ui: AgentUI = { onText() {} },
+): Controller {
   const args = createArgs(cwd);
   args.baseUrl = baseUrl;
   args.apiKey = "test";
@@ -21,7 +27,7 @@ function controllerFor(cwd: string, baseUrl: string, plan = false): Controller {
   return new Controller({
     cwd,
     args,
-    ui: { onText() {} },
+    ui,
     events: {},
   });
 }
@@ -54,7 +60,7 @@ test("context.get reports a token breakdown and the compact threshold", async ()
     assert.ok(data.by_role.assistant > 0);
   } finally {
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -90,7 +96,7 @@ test("budget, fallback, and critic commands update runtime state", async () => {
     );
   } finally {
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -114,7 +120,7 @@ test("btw.ask answers without adding anything to the session", async () => {
     assert.equal(body.messages?.at(-1)?.content, "what about the other thing?");
   } finally {
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -148,7 +154,7 @@ test("sessions can be renamed, exported, and deleted through the controller", as
     assert.equal(controller.session.messages.length, 0);
   } finally {
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -181,7 +187,41 @@ test("review.start runs in plan mode and restores the previous mode", async () =
     assert.match(prompt, /\+export const value = 2/);
   } finally {
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("rewind lists external edits and asks for confirmation", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-controller-rewind-"));
+  const server = await startMockServer([{ content: "ok" }]);
+  const asked: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  try {
+    writeFileSync(path.join(cwd, "app.ts"), "before\n");
+    const controller = controllerFor(cwd, server.baseUrl, false, {
+      onText() {},
+      async askPermission(tool, _summary, args) {
+        asked.push({ tool, args });
+        return "deny";
+      },
+    });
+    controller.checkpoints.beginTurn("start");
+    await controller.checkpoints.ready();
+    const checkpoint = controller.checkpoints.history(1)[0];
+
+    // Simulate an edit made outside justcode, such as a shell command.
+    writeFileSync(path.join(cwd, "app.ts"), "outside edit\n");
+
+    const result = (await controller.command("checkpoint.rewind", {
+      id: checkpoint.id,
+    })) as { cancelled?: boolean };
+    assert.equal(result.cancelled, true);
+    assert.equal(readFileSync(path.join(cwd, "app.ts"), "utf8"), "outside edit\n");
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].tool, "rewind");
+    assert.deepEqual(asked[0].args.files, ["app.ts"]);
+  } finally {
+    await server.close();
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -207,6 +247,6 @@ test("mcp.tool.set toggles a server tool and mcp.list reports it", async () => {
     assert.deepEqual(controller.config.mcpServers.fake.disabledTools, ["echo"]);
   } finally {
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

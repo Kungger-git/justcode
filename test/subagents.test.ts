@@ -67,8 +67,8 @@ test("discovers project and configured agents with frontmatter", () => {
     assert.equal(summary.concurrency, 3);
     assert.equal(summarizeAgent(tester, 2).concurrency, 2);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
-    rmSync(extra, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(extra, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -99,8 +99,8 @@ test("project agents override global agents with the same name", () => {
   } finally {
     if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = previous;
-    rmSync(cwd, { recursive: true, force: true });
-    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

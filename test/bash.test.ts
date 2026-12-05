@@ -38,6 +38,28 @@ test("selects $SHELL, then bash, then powershell", () => {
   assert.equal(posixFallback.command, "/bin/sh");
 });
 
+test("Windows skips WSL bash and prefers Git Bash", () => {
+  const wsl = "C:\\Windows\\System32\\bash.exe";
+  const git = "C:\\Program Files\\Git\\bin\\bash.exe";
+  const both = selectShell(
+    "win32",
+    { PATH: "C:\\Windows\\System32", ProgramFiles: "C:\\Program Files" },
+    (candidate) =>
+      candidate.toLowerCase() === wsl.toLowerCase() ||
+      candidate.toLowerCase() === git.toLowerCase(),
+  );
+  assert.equal(both.command.toLowerCase(), git.toLowerCase());
+  assert.equal(both.powershell, false);
+
+  const onlyWsl = selectShell(
+    "win32",
+    { PATH: "C:\\Windows\\System32" },
+    (candidate) => candidate.toLowerCase() === wsl.toLowerCase(),
+  );
+  assert.equal(onlyWsl.powershell, true);
+  assert.doesNotMatch(onlyWsl.command, /system32[\\/]bash\.exe/i);
+});
+
 test("oversized output keeps both the head and the tail", () => {
   const text = `${"a".repeat(1000)}${"z".repeat(1000)}`;
   const truncated = truncateMiddle(text, 200);

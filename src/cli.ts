@@ -153,6 +153,9 @@ function permissionDescription(toolName: string, args: Record<string, unknown>):
     return String(args.path ?? "");
   }
   if (toolName === "apply_patch") return String(args.patch ?? "").slice(0, 2000);
+  if (toolName === "rewind" && Array.isArray(args.files)) {
+    return args.files.map((file) => String(file)).join("\n");
+  }
   const json = JSON.stringify(args);
   return json.length > 200 ? `${json.slice(0, 200)}…` : json;
 }
@@ -1161,12 +1164,17 @@ async function main(): Promise<void> {
         }
         try {
           const result = (await controller.command("checkpoint.rewind", { id })) as {
+            cancelled?: boolean;
             warnings: string[];
             partial: boolean;
             restored_files: string[];
             removed_files: string[];
             line: string;
           };
+          if (result.cancelled) {
+            info(result.line);
+            return true;
+          }
           if (result.partial) warn("This checkpoint was partial; some changes may remain.");
           for (const warning of result.warnings) warn(warning);
           success(result.line);

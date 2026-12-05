@@ -83,8 +83,8 @@ test("nested, global, and local AGENTS.md files are all included in order", () =
     else process.env.XDG_CONFIG_HOME = previous;
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
-    rmSync(home, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -137,6 +137,6 @@ test("project instructions are re-sent after compaction", async () => {
     assert.match(after.messages?.[0]?.content ?? "", /Always mention the instruction file/);
   } finally {
     await server.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

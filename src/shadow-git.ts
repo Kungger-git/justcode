@@ -127,6 +127,13 @@ export class ShadowGit {
     return this.syncGit(["read-tree", "--reset", "-u", tree]) !== undefined;
   }
 
+  /** Paths that differ between two snapshots, relative to the work tree. */
+  changedFiles(fromTree: string, toTree: string): string[] {
+    const output = this.syncGit(["diff", "--name-only", "-z", fromTree, toTree]);
+    if (!output) return [];
+    return output.split("\0").filter((entry) => entry.length > 0);
+  }
+
   /** Every path in a tree, relative to the work tree. */
   async files(tree: string): Promise<string[]> {
     const output = await this.git(["ls-tree", "-r", "--name-only", tree]);

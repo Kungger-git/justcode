@@ -47,8 +47,8 @@ test("discovers project and global Markdown commands", () => {
   } finally {
     if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = previous;
-    rmSync(cwd, { recursive: true, force: true });
-    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -83,7 +83,7 @@ test("attaches mentioned workspace files and ignores paths outside it", () => {
     assert.match(expanded, /export const token = 1;/);
     assert.doesNotMatch(expanded, /<attached_file path="[^"]*outside/);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -117,8 +117,8 @@ test("does not follow symlinks outside the workspace", (t) => {
     assert.doesNotMatch(expanded, /TOP SECRET/);
     assert.doesNotMatch(expanded, /<attached_files>/);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -140,7 +140,7 @@ test("file picker ranks direct matches and lists workspace files", () => {
     assert.ok(all.includes(".env.example"));
     assert.ok(!all.includes(".env"));
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -179,7 +179,7 @@ test("pricing config is validated and can clear", () => {
     writeFileSync(path.join(cwd, "justcode.json"), JSON.stringify({ pricing: { input: -1 } }));
     assert.throws(() => loadConfig(cwd, { home, env: {} }), /pricing\.input/);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
-    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

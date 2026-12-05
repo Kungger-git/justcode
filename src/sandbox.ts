@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SandboxConfig } from "./config.ts";
+import { resolveCommand } from "./process.ts";
 
 export type SandboxBackend = "bubblewrap" | "seatbelt" | "none";
 
@@ -45,23 +46,7 @@ function which(
   platform: NodeJS.Platform,
   exists: (candidate: string) => boolean,
 ): string | undefined {
-  if (path.isAbsolute(command) || command.includes(path.sep)) {
-    return exists(command) ? command : undefined;
-  }
-  const directories = (env.PATH ?? env.Path ?? "")
-    .split(path.delimiter)
-    .filter((directory) => directory.length > 0);
-  const extensions =
-    platform === "win32"
-      ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
-      : [""];
-  for (const directory of directories) {
-    for (const extension of extensions) {
-      const candidate = path.join(directory, command + extension);
-      if (exists(candidate)) return candidate;
-    }
-  }
-  return undefined;
+  return resolveCommand(command, { platform, env, exists });
 }
 
 /** Detect the sandbox helper available on this platform. */

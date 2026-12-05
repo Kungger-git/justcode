@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -61,19 +61,50 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
-function lspConfig(script: string): LspConfig {
+function lspConfig(script: string, command = process.execPath): LspConfig {
   return {
     enabled: true,
     timeoutMs: 2_000,
     servers: {
       fake: {
-        command: process.execPath,
-        args: [script],
+        command,
+        args: command === process.execPath ? [script] : [],
         extensions: [".fake"],
         languageId: "fake",
       },
     },
   };
+}
+
+/** Create a bare command on PATH that launches the fake LSP server. */
+function bareLspCommand(cwd: string, script: string): {
+  command: string;
+  env: NodeJS.ProcessEnv;
+} {
+  const bin = path.join(cwd, "bin");
+  mkdirSync(bin, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const existingPath = process.env.PATH ?? process.env.Path ?? "";
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "path") delete env[key];
+  }
+  if (process.platform === "win32") {
+    writeFileSync(
+      path.join(bin, "fake-lsp.cmd"),
+      `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+    );
+    env.PATH = `${bin};${existingPath}`;
+    env.PATHEXT = process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM";
+    return { command: "fake-lsp", env };
+  }
+  const executable = path.join(bin, "fake-lsp");
+  writeFileSync(
+    executable,
+    `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+  );
+  chmodSync(executable, 0o755);
+  env.PATH = `${bin}:${existingPath}`;
+  return { command: "fake-lsp", env };
 }
 
 test("LSP client initializes and receives publishDiagnostics", async () => {
@@ -93,7 +124,7 @@ test("LSP client initializes and receives publishDiagnostics", async () => {
     assert.equal(entries[0]?.message, "fake error");
   } finally {
     client.dispose();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -111,7 +142,24 @@ test("LSP manager lazily renders diagnostics for edited files", async () => {
     assert.doesNotMatch(text, /ignored hint/);
   } finally {
     manager.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("LSP manager resolves a bare command name on PATH", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-lsp-path-"));
+  const script = path.join(cwd, "fake-lsp.mjs");
+  writeFileSync(script, FAKE_SERVER);
+  writeFileSync(path.join(cwd, "main.fake"), "bad code\n");
+  const bare = bareLspCommand(cwd, script);
+  const manager = new LspManager(lspConfig(script, bare.command), bare.env);
+  try {
+    const text = await manager.diagnostics(["main.fake"], cwd);
+    assert.ok(text);
+    assert.match(text, /main\.fake:1:3 error \[fake\] \(E1\): fake error/);
+  } finally {
+    manager.close();
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -126,7 +174,7 @@ test("LSP manager skips files outside the workspace and missing servers", async 
     assert.equal(await manager.diagnostics(["missing.unknown"], cwd), undefined);
   } finally {
     manager.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -139,6 +187,6 @@ test("disabled LSP configuration returns nothing", async () => {
     assert.equal(await manager.diagnostics(["main.ts"], cwd), undefined);
   } finally {
     manager.close();
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

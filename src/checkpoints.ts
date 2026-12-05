@@ -168,6 +168,11 @@ export class CheckpointManager implements CheckpointSink {
     }
   }
 
+  /** Finish any in-flight snapshot before the process shuts down. */
+  async shutdown(): Promise<void> {
+    await this.ready();
+  }
+
   manual(label = ""): CheckpointRecord {
     // A manual checkpoint is an explicit baseline, so capture its tree now
     // rather than leaving rewinds to the per-file pre-images alone.
@@ -245,7 +250,8 @@ export class CheckpointManager implements CheckpointSink {
   }
 
   /** List the files a rewind would change, including edits made outside justcode. */
-  previewRewind(id: number): RewindPreview {
+  async previewRewind(id: number): Promise<RewindPreview> {
+    await this.ready();
     const plan = this.planRewind(id);
     return {
       checkpoint: plan.checkpoint,
@@ -297,7 +303,8 @@ export class CheckpointManager implements CheckpointSink {
     };
   }
 
-  rewind(id: number): RewindResult {
+  async rewind(id: number): Promise<RewindResult> {
+    await this.ready();
     const plan = this.planRewind(id);
     const { target, warnings, preImages, currentTree } = plan;
 

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { killProcessTree, terminateProcess } from "../process.ts";
 import { selectShell, stripAnsi } from "./bash.ts";
 
 const MAX_CAPTURE = 512 * 1024;
@@ -25,6 +26,7 @@ interface JobState extends Omit<BackgroundJobSnapshot, "output" | "truncated"> {
   chunks: string[];
   bytes: number;
   truncated: boolean;
+  closed: boolean;
   timer?: ReturnType<typeof setTimeout>;
   waiters: Array<() => void>;
 }
@@ -70,6 +72,7 @@ export class BackgroundJobs {
       chunks: [],
       bytes: 0,
       truncated: false,
+      closed: false,
       waiters: [],
     };
     this.jobs.set(id, state);
@@ -109,6 +112,7 @@ export class BackgroundJobs {
       finish("failed", null, null);
     });
     child.on("close", (code, signal) => {
+      state.closed = true;
       finish(code === 0 ? "done" : "failed", code, signal ? String(signal) : null);
     });
 
@@ -116,7 +120,7 @@ export class BackgroundJobs {
     if (timeout !== undefined && timeout > 0) {
       state.timer = setTimeout(() => {
         if (state.status !== "running") return;
-        this.killGroup(state);
+        void this.killGroup(state);
         finish("timed_out", null, "SIGTERM");
       }, timeout);
       state.timer.unref?.();
@@ -154,69 +158,99 @@ export class BackgroundJobs {
     return this.snapshot(state);
   }
 
-  kill(id: string): BackgroundJobSnapshot {
+  async kill(id: string): Promise<BackgroundJobSnapshot> {
     const state = this.jobs.get(id);
     if (!state) throw new Error(`Unknown background job "${id}". Use /ps to list jobs.`);
     if (state.status === "running") {
-      this.killGroup(state);
       state.status = "killed";
       state.endedAt = Date.now();
       if (state.timer !== undefined) clearTimeout(state.timer);
       this.notify(state);
+      await this.killGroup(state);
     }
     return this.snapshot(state);
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
     this.disposed = true;
+    const tasks: Array<Promise<void>> = [];
     for (const state of this.jobs.values()) {
       if (state.status === "running") {
-        this.killGroup(state);
         state.status = "killed";
         state.endedAt = Date.now();
+        this.notify(state);
+        tasks.push(this.killGroup(state));
       }
       if (state.timer !== undefined) clearTimeout(state.timer);
       for (const waiter of state.waiters.splice(0)) waiter();
     }
+    await Promise.allSettled(tasks);
   }
 
   private notify(state: JobState): void {
     for (const waiter of state.waiters.splice(0)) waiter();
   }
 
-  private killGroup(state: JobState): void {
-    const pid = state.child.pid;
-    if (pid === undefined) return;
-    try {
-      if (process.platform === "win32") {
-        const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        killer.on("error", () => {
-          try {
-            state.child.kill();
-          } catch {
-            // Already gone.
-          }
-        });
-      } else {
-        process.kill(-pid, "SIGTERM");
-        setTimeout(() => {
-          try {
-            process.kill(-pid, "SIGKILL");
-          } catch {
-            // Already gone.
-          }
-        }, 2000).unref?.();
-      }
-    } catch {
-      try {
-        state.child.kill();
-      } catch {
-        // Already gone.
-      }
+  private async killGroup(state: JobState): Promise<void> {
+    const child = state.child;
+    if (child.pid === undefined) {
+      // A kill issued immediately after start can race the spawn event. Give
+      // the child a brief moment to produce its pid before giving up.
+      await this.waitForSpawn(state);
     }
+    if (child.pid !== undefined) {
+      await terminateProcess(child, { timeoutMs: 2_000 });
+    }
+
+    // A grandchild may have inherited the output pipe and still be alive. Give
+    // cmd a moment to close it, then remove the tree again and drop the pipes so
+    // callers are never left waiting on a dead job.
+    if (await this.waitForClose(state, 1_000)) return;
+    killProcessTree(child);
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.stdin?.destroy();
+    await this.waitForClose(state, 500);
+  }
+
+  private waitForSpawn(state: JobState): Promise<void> {
+    const child = state.child;
+    if (child.pid !== undefined) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.removeListener("spawn", finish);
+        child.removeListener("error", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 1_000);
+      timer.unref?.();
+      child.once("spawn", finish);
+      child.once("error", finish);
+    });
+  }
+
+  private waitForClose(state: JobState, timeoutMs: number): Promise<boolean> {
+    if (state.closed) return Promise.resolve(true);
+    const child = state.child;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (closed: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.removeListener("close", onClose);
+        resolve(closed);
+      };
+      const onClose = () => finish(true);
+      const timer = setTimeout(() => finish(state.closed), timeoutMs);
+      timer.unref?.();
+      child.once("close", onClose);
+    });
   }
 
   private snapshot(state: JobState): BackgroundJobSnapshot {

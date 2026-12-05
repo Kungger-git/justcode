@@ -113,14 +113,18 @@ export class AcpServer {
       }
       void this.dispatch(message);
     });
-    rl.on("close", () => {
-      for (const session of this.sessions.values()) session.controller.dispose();
-      process.exit(0);
-    });
-    process.on("SIGINT", () => {
-      for (const session of this.sessions.values()) session.controller.dispose();
-      process.exit(0);
-    });
+    const shutdown = () => {
+      void (async () => {
+        await Promise.all(
+          [...this.sessions.values()].map((session) =>
+            session.controller.dispose(),
+          ),
+        );
+        process.exit(0);
+      })();
+    };
+    rl.on("close", shutdown);
+    process.on("SIGINT", shutdown);
   }
 
   private send(message: Json): void {
@@ -227,7 +231,7 @@ export class AcpServer {
         const session = this.sessions.get(String(params.sessionId ?? ""));
         if (session) {
           session.controller.cancel();
-          session.controller.dispose();
+          await session.controller.dispose();
           this.sessions.delete(session.id);
         }
         return {};

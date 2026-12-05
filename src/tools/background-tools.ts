@@ -64,6 +64,6 @@ export const bashKillTool: Tool = {
     return String(args.job_id ?? "");
   },
   async execute(args, ctx) {
-    return describe(jobsOf(ctx).kill(stringArg(args, "job_id")));
+    return describe(await jobsOf(ctx).kill(stringArg(args, "job_id")));
   },
 };

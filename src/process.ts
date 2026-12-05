@@ -97,17 +97,28 @@ export function isBatchFile(
 }
 
 // cmd.exe parses its /c argument itself, so each token needs quoting for both
-// cmd and the child's C runtime. This follows the escaping rules used by
-// cross-spawn and node's own shell handling.
-function escapeCmdArgument(value: string): string {
-  if (value.length === 0) return '""';
-  if (!/[\s"&|<>()^%]/.test(value)) return value;
-  const escaped = value.replace(/"/g, '\\"').replace(/([&|<>()^%])/g, "^$1");
-  return `"${escaped}"`;
-}
+// cmd and the child's C runtime. This follows cross-spawn's escaping rules:
+// backslashes before quotes (and trailing backslashes) are doubled, the value
+// is quoted, and cmd metacharacters are caret-escaped. Batch files are parsed
+// a second time by cmd, so their arguments need the caret escaping twice.
+const CMD_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
 
 function escapeCmdCommand(value: string): string {
-  return value.replace(/([&|<>()^%])/g, "^$1");
+  return value.replace(CMD_META_CHARS, "^$1");
+}
+
+function escapeCmdArgument(value: string, doubleEscapeMetaChars: boolean): string {
+  let escaped = `${value}`;
+  // Sequence of backslashes followed by a double quote: double the
+  // backslashes and escape the quote.
+  escaped = escaped.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"');
+  // Trailing backslashes will precede the closing quote we add below, so
+  // double them as well.
+  escaped = escaped.replace(/(?=(\\+?)?)\1$/, "$1$1");
+  escaped = `"${escaped}"`;
+  escaped = escaped.replace(CMD_META_CHARS, "^$1");
+  if (doubleEscapeMetaChars) escaped = escaped.replace(CMD_META_CHARS, "^$1");
+  return escaped;
 }
 
 export interface SpawnCommand {
@@ -133,10 +144,14 @@ export function commandForSpawn(
   if (!isBatchFile(command, platform)) return { command, args };
 
   const comspec = envValue(env, "ComSpec", platform) ?? "cmd.exe";
-  const line = [command, ...args].map(escapeCmdArgument).join(" ");
+  // cmd parses the command path once and each batch argument twice.
+  const line = [
+    escapeCmdCommand(command),
+    ...args.map((arg) => escapeCmdArgument(arg, true)),
+  ].join(" ");
   return {
     command: comspec,
-    args: ["/d", "/s", "/c", `"${escapeCmdCommand(line)}"`],
+    args: ["/d", "/s", "/c", `"${line}"`],
     windowsVerbatimArguments: true,
   };
 }

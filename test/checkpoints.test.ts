@@ -41,7 +41,7 @@ test("auto checkpoints capture file pre-images and rewind restores them", async 
   assert.equal(checkpoints[0].fileCount, 2);
   assert.equal(checkpoints[0].partial, true);
 
-  const result = manager.rewind(checkpoints[0].id);
+  const result = await manager.rewind(checkpoints[0].id);
   assert.equal(existsSync(path.join(cwd, "new.txt")), false);
   assert.equal(readFileSync(path.join(cwd, "existing.txt"), "utf8"), "before\n");
   assert.equal(session.messages.length, 0);
@@ -73,11 +73,11 @@ test("rewinding a pre-rewind checkpoint reverses the rewind", async () => {
   session.inputTokens = 100;
 
   const checkpoint = manager.history(1)[0];
-  const first = manager.rewind(checkpoint.id);
+  const first = await manager.rewind(checkpoint.id);
   assert.equal(readFileSync(path.join(cwd, "existing.txt"), "utf8"), "before\n");
   assert.equal(session.messages.length, 0);
 
-  manager.rewind(first.preRewindId);
+  await manager.rewind(first.preRewindId);
   assert.equal(readFileSync(path.join(cwd, "existing.txt"), "utf8"), "after\n");
   assert.equal(session.messages.length, 2);
   assert.equal(session.inputTokens, 100);
@@ -98,7 +98,7 @@ test("manual checkpoints cover files changed by later turns", async () => {
   manager.captureFile("data.txt");
   writeFileSync(path.join(cwd, "data.txt"), "v2\n");
 
-  const result = manager.rewind(manual.id);
+  const result = await manager.rewind(manual.id);
   assert.equal(readFileSync(path.join(cwd, "data.txt"), "utf8"), "v1\n");
   assert.deepEqual(result.restoredFiles, ["data.txt"]);
 });
@@ -148,13 +148,13 @@ test("clean git rewind reverts bash changes and is reversible", async () => {
 
   const checkpoint = manager.history(1)[0];
   assert.equal(checkpoint.gitClean, true);
-  const preview = manager.previewRewind(checkpoint.id);
+  const preview = await manager.previewRewind(checkpoint.id);
   assert.deepEqual(preview.files, ["a.txt", "b.txt"]);
-  const result = manager.rewind(checkpoint.id);
+  const result = await manager.rewind(checkpoint.id);
   assert.equal(readFileSync(path.join(cwd, "a.txt"), "utf8"), "v1\n");
   assert.equal(existsSync(path.join(cwd, "b.txt")), false);
 
-  manager.rewind(result.preRewindId);
+  await manager.rewind(result.preRewindId);
   assert.equal(readFileSync(path.join(cwd, "a.txt"), "utf8"), "v2\n");
   assert.equal(readFileSync(path.join(cwd, "b.txt"), "utf8"), "new\n");
 });

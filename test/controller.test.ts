@@ -176,6 +176,7 @@ test("review.start runs in plan mode and restores the previous mode", async () =
       command: string;
       empty: boolean;
     };
+    await controller.checkpoints.ready();
     assert.equal(result.empty, false);
     assert.match(result.command, /git diff HEAD/);
     assert.equal(controller.permissions.mode(), "build");

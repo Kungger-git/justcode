@@ -444,13 +444,13 @@ async function handleCommand(message: Record<string, unknown>): Promise<void> {
   }
 }
 
-function shutdown(): void {
+async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   controller?.cancel();
   ui?.denyAll();
   try {
-    controller?.dispose();
+    await controller?.dispose();
   } catch {
     // Best effort.
   }
@@ -526,7 +526,7 @@ async function handleLine(line: string): Promise<void> {
       emit({ type: "pong" });
       break;
     case "shutdown":
-      shutdown();
+      await shutdown();
       break;
     default:
       emit({ type: "error", message: `Unknown message type: ${String(message.type)}` });
@@ -535,14 +535,14 @@ async function handleLine(line: string): Promise<void> {
 }
 
 process.stdout.on("error", () => process.exit(0));
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());
 
 const rl = createInterface({ input: process.stdin, terminal: false });
 rl.on("line", (line) => {
   void handleLine(line);
 });
-rl.on("close", () => shutdown());
+rl.on("close", () => void shutdown());
 
 // Keep unused imports used for type narrowing in edge cases.
 void formatAuditEvent;

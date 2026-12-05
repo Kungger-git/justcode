@@ -731,7 +731,7 @@ export class Controller {
             ? Math.floor(args.id)
             : Number.parseInt(String(args.id ?? ""), 10);
         if (!Number.isFinite(id) || id <= 0) throw new Error("A checkpoint id is required.");
-        const preview = this.checkpoints.previewRewind(id);
+        const preview = await this.checkpoints.previewRewind(id);
         if (preview.files.length > 0) {
           if (!this.ui.askPermission) {
             return {
@@ -765,7 +765,7 @@ export class Controller {
             };
           }
         }
-        const result = this.checkpoints.rewind(id);
+        const result = await this.checkpoints.rewind(id);
         this.audit.event("checkpoint", {
           action: "rewind",
           id: result.checkpoint.id,
@@ -1212,7 +1212,7 @@ export class Controller {
         };
       }
       case "shutdown":
-        this.dispose();
+        await this.dispose();
         return {};
       default:
         throw new Error(`Unknown command: ${name}`);
@@ -1452,13 +1452,22 @@ export class Controller {
     }));
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
     this.currentController?.abort();
-    this.jobs.dispose();
     this.lsp.close();
     this.mcp.close();
+    const jobs = this.jobs.dispose();
+    try {
+      this.session.save();
+    } catch {
+      // Shutdown is best-effort.
+    }
+    // Let an in-flight shadow snapshot finish before the process exits, then
+    // persist any state the snapshot updated.
+    await this.checkpoints.shutdown();
+    await jobs;
     try {
       this.session.save();
     } catch {

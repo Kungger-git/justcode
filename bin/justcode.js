@@ -20,11 +20,24 @@ if (!env.NODE_COMPILE_CACHE) {
   env.NODE_COMPILE_CACHE = path.join(cacheHome, "justcode", "compile");
 }
 
+// On Windows process.execve is exposed but throws
+// ERR_FEATURE_UNAVAILABLE_ON_PLATFORM. Treat any failure as "not replaced" so
+// the caller falls through to spawning a child instead of crashing.
+function replaceProcess(executable, args) {
+  // Avoid even reading process.execve on Windows: it is present but unusable,
+  // and merely referencing it emits an experimental-feature warning.
+  if (process.platform === "win32") return;
+  if (typeof process.execve !== "function") return;
+  try {
+    process.execve(executable, args, env);
+  } catch {
+    // Unsupported or failed; the caller spawns a child instead.
+  }
+}
+
 if (acp) {
   const script = path.join(root, "src", "acp.ts");
-  if (typeof process.execve === "function") {
-    process.execve(process.execPath, [process.execPath, script, ...argv], env);
-  }
+  replaceProcess(process.execPath, [process.execPath, script, ...argv]);
   const child = spawn(process.execPath, [script, ...argv], {
     stdio: "inherit",
     env,
@@ -48,10 +61,7 @@ if (acp) {
 
   // Replace the launcher instead of importing in-process: the compile cache is
   // only active for a process that was started with it.
-  if (typeof process.execve === "function") {
-    process.execve(process.execPath, [process.execPath, script, ...argv], env);
-    // execve only returns on failure; fall through to spawn.
-  }
+  replaceProcess(process.execPath, [process.execPath, script, ...argv]);
 
   const child = spawn(process.execPath, [script, ...argv], {
     stdio: "inherit",
@@ -88,10 +98,7 @@ if (acp) {
 
   // Replace the Node launcher with the TUI binary instead of spawning it, so
   // only the Rust TUI and its single backend Node process are alive.
-  if (typeof process.execve === "function") {
-    process.execve(binary, [binary, ...argv], env);
-    // execve only returns on failure; fall through to spawn.
-  }
+  replaceProcess(binary, [binary, ...argv]);
 
   const child = spawn(binary, argv, {
     stdio: "inherit",

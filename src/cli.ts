@@ -578,7 +578,7 @@ async function main(): Promise<void> {
     } finally {
       process.removeListener("SIGINT", onSignal);
       oneShotReader?.close();
-      controller.dispose();
+      await controller.dispose();
     }
     return;
   }
@@ -1452,7 +1452,7 @@ async function main(): Promise<void> {
     rl.removeListener("SIGINT", sigint);
     saveHistory();
     reader.close();
-    controller.dispose();
+    await controller.dispose();
   }
 }
 

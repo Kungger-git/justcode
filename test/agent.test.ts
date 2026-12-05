@@ -243,7 +243,7 @@ test("agent checkpoints a turn and rewinds the change", async () => {
     assert.equal(list.length, 1);
     assert.equal(list[0].fileCount, 1);
 
-    checkpoints.rewind(list[0].id);
+    await checkpoints.rewind(list[0].id);
     assert.equal(readFileSync(path.join(cwd, "note.txt"), "utf8"), "original\n");
     assert.equal(session.messages.length, 0);
   } finally {

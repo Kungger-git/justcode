@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -87,11 +94,51 @@ test("background jobs capture output and can be killed", async () => {
       `"${process.execPath}" -e "setInterval(() => {}, 1000)"`,
       { cwd },
     );
-    const killed = jobs.kill(long.id);
+    const killed = await jobs.kill(long.id);
     assert.equal(killed.status, "killed");
     assert.equal(jobs.list().length, 2);
   } finally {
-    jobs.dispose();
+    await jobs.dispose();
+  }
+});
+
+test("killing a background job terminates its child process tree", async () => {
+  const cwd = tempDir("justcode-jobs-tree-");
+  const marker = path.join(cwd, "survived.txt");
+  const jobs = new BackgroundJobs();
+  const grandchild = [
+    "const { writeFileSync } = require('node:fs');",
+    `setTimeout(() => writeFileSync(${JSON.stringify(marker)}, "survived"), 1500);`,
+  ].join("\n");
+  const script = [
+    "const { spawn } = require('node:child_process');",
+    `spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: ["ignore", "inherit", "inherit"] });`,
+    "console.log('ready');",
+    "setInterval(() => {}, 1000);",
+  ].join("\n");
+
+  try {
+    const job = jobs.start("", {
+      cwd,
+      shell: { command: process.execPath, args: ["-e", script] },
+    });
+    let snapshot = await jobs.output(job.id, 5000);
+    const deadline = Date.now() + 5000;
+    while (
+      snapshot.status === "running" &&
+      !snapshot.output.includes("ready") &&
+      Date.now() < deadline
+    ) {
+      snapshot = await jobs.output(job.id, 200);
+    }
+    assert.match(snapshot.output, /ready/);
+
+    await jobs.kill(job.id);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.equal(existsSync(marker), false);
+  } finally {
+    await jobs.dispose();
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

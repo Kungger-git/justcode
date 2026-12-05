@@ -1,9 +1,136 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import type { WebsearchConfig } from "../config.ts";
+import { fetchWithProxy } from "../proxy.ts";
 import type { Tool } from "./types.ts";
 import { numberArg, stringArg } from "./types.ts";
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_OUTPUT = 48 * 1024;
+const MAX_REDIRECTS = 10;
+
+function ipv4Blocked(address: string): boolean {
+  const parts = address.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return false;
+  }
+  const [a, b, c] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  );
+}
+
+function expandIpv6(address: string): number[] | undefined {
+  let value = address.toLowerCase().split("%")[0];
+  if (!value.includes(":")) return undefined;
+  if (value.includes(".")) {
+    const lastColon = value.lastIndexOf(":");
+    const tail = value.slice(lastColon + 1).split(".").map(Number);
+    if (tail.length !== 4 || tail.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+      return undefined;
+    }
+    value = `${value.slice(0, lastColon + 1)}${((tail[0] << 8) | tail[1]).toString(16)}:${((tail[2] << 8) | tail[3]).toString(16)}`;
+  }
+  const [head, tail] = value.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  if (value.includes("::") && left.length + right.length > 7) return undefined;
+  const fill = value.includes("::") ? 8 - left.length - right.length : 0;
+  const words = [...left, ...Array<string>(fill).fill("0"), ...right];
+  if (words.length !== 8) return undefined;
+  const parsed = words.map((word) => Number.parseInt(word || "0", 16));
+  return parsed.some((word) => !Number.isInteger(word) || word < 0 || word > 0xffff)
+    ? undefined
+    : parsed;
+}
+
+/** True for loopback, private, link-local, CGNAT, and other non-public IPs. */
+export function isPrivateAddress(address: string): boolean {
+  const value = address.trim().replace(/^\[|\]$/g, "");
+  if (isIP(value) === 4) return ipv4Blocked(value);
+  if (isIP(value) !== 6) return false;
+  const words = expandIpv6(value);
+  if (!words) return false;
+  // IPv4-mapped IPv6, e.g. ::ffff:127.0.0.1.
+  if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff) {
+    const mapped = `${words[6] >> 8}.${words[6] & 0xff}.${words[7] >> 8}.${words[7] & 0xff}`;
+    return ipv4Blocked(mapped);
+  }
+  if (words.every((word) => word === 0)) return true; // ::
+  if (words.slice(0, 7).every((word) => word === 0) && words[7] === 1) return true; // ::1
+  if ((words[0] & 0xfe00) === 0xfc00) return true; // fc00::/7
+  if ((words[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
+  if ((words[0] & 0xff00) === 0xff00) return true; // multicast
+  if (words[0] === 0x2001 && words[1] === 0x0db8) return true; // documentation
+  return false;
+}
+
+type Lookup = typeof lookup;
+
+/** Resolve a URL host and reject it when any address is non-public. */
+export async function assertPublicUrl(
+  url: URL,
+  lookupFn: Lookup = lookup,
+): Promise<void> {
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Only http and https URLs are supported.");
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host)) {
+    if (isPrivateAddress(host)) throw new Error("Local and private network URLs are blocked.");
+    return;
+  }
+  let addresses: Array<{ address: string }>;
+  try {
+    addresses = await lookupFn(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error(`Could not resolve the host "${host}".`);
+  }
+  if (addresses.length === 0) throw new Error(`Could not resolve the host "${host}".`);
+  if (addresses.some((entry) => isPrivateAddress(entry.address))) {
+    throw new Error("Local and private network URLs are blocked.");
+  }
+}
+
+interface FetchDependencies {
+  fetch?: typeof fetch;
+  lookup?: Lookup;
+}
+
+/**
+ * Fetch a URL, validating the host before every request and every redirect.
+ * Using manual redirects prevents a public URL from bouncing to localhost.
+ */
+export async function fetchPublicUrl(
+  input: string | URL,
+  init: RequestInit = {},
+  dependencies: FetchDependencies = {},
+): Promise<Response> {
+  const doFetch = dependencies.fetch ?? fetchWithProxy;
+  let current = input instanceof URL ? new URL(input.href) : new URL(input);
+  for (let redirects = 0; ; redirects++) {
+    await assertPublicUrl(current, dependencies.lookup);
+    const response = await doFetch(current, { ...init, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    if (redirects >= MAX_REDIRECTS) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Too many redirects (more than ${MAX_REDIRECTS}).`);
+    }
+    await response.body?.cancel().catch(() => undefined);
+    current = new URL(location, current);
+  }
+}
 
 function decodeEntities(text: string): string {
   return text
@@ -77,17 +204,7 @@ export const webfetchTool: Tool = {
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error("Only http and https URLs are supported.");
     }
-    const host = url.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host.endsWith(".localhost") ||
-      host === "0.0.0.0" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)
-    ) {
-      throw new Error("Local and private network URLs are blocked.");
-    }
+    await assertPublicUrl(url);
     const timeout = Math.min(120_000, Math.max(1000, numberArg(args, "timeout", 30_000)));
     const format = stringArg(args, "format", "text");
     const signal = AbortSignal.any([
@@ -97,9 +214,8 @@ export const webfetchTool: Tool = {
 
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetchPublicUrl(url, {
         signal,
-        redirect: "follow",
         headers: {
           "User-Agent": "justcode/0.1.0",
           Accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5",
@@ -214,7 +330,7 @@ export function createWebsearchTool(config: WebsearchConfig): Tool {
         ...(ctx.signal ? [ctx.signal] : []),
         AbortSignal.timeout(30_000),
       ]);
-      const response = await fetch(url, {
+      const response = await fetchWithProxy(url, {
         method: "POST",
         headers,
         body: JSON.stringify(body),

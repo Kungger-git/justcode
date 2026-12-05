@@ -37,6 +37,16 @@ test("estimateCostWithPricing handles known, free, and unknown pricing", () => {
   );
 });
 
+test("estimateCostWithPricing charges cache reads and writes separately", () => {
+  const cost = estimateCostWithPricing(
+    { input: 2, output: 10, cacheRead: 0.5, cacheWrite: 3 },
+    1_000_000,
+    0,
+    { cachedInputTokens: 400_000, cacheWriteTokens: 100_000 },
+  );
+  assert.equal(cost, 1.5);
+});
+
 test("PricingResolver prefers config pricing and caches endpoint pricing", async () => {
   const config = defaultConfig();
   const fake = {

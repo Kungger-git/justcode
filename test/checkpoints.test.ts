@@ -15,13 +15,14 @@ function workspace(): string {
   return cwd;
 }
 
-test("auto checkpoints capture file pre-images and rewind restores them", () => {
+test("auto checkpoints capture file pre-images and rewind restores them", async () => {
   const cwd = workspace();
   writeFileSync(path.join(cwd, "existing.txt"), "before\n");
   const session = Session.create(cwd, "test-model");
   const manager = new CheckpointManager(session);
 
   manager.beginTurn("change files");
+  await manager.ready();
   session.addMessage({ role: "user", content: "change files" });
 
   manager.captureFile("new.txt");
@@ -57,13 +58,14 @@ test("auto checkpoints capture file pre-images and rewind restores them", () => 
   assert.equal(remaining[1].kind, "auto");
 });
 
-test("rewinding a pre-rewind checkpoint reverses the rewind", () => {
+test("rewinding a pre-rewind checkpoint reverses the rewind", async () => {
   const cwd = workspace();
   writeFileSync(path.join(cwd, "existing.txt"), "before\n");
   const session = Session.create(cwd, "test-model");
   const manager = new CheckpointManager(session);
 
   manager.beginTurn("change");
+  await manager.ready();
   session.addMessage({ role: "user", content: "change" });
   manager.captureFile("existing.txt");
   writeFileSync(path.join(cwd, "existing.txt"), "after\n");
@@ -81,7 +83,7 @@ test("rewinding a pre-rewind checkpoint reverses the rewind", () => {
   assert.equal(session.inputTokens, 100);
 });
 
-test("manual checkpoints cover files changed by later turns", () => {
+test("manual checkpoints cover files changed by later turns", async () => {
   const cwd = workspace();
   writeFileSync(path.join(cwd, "data.txt"), "v1\n");
   const session = Session.create(cwd, "test-model");
@@ -91,6 +93,7 @@ test("manual checkpoints cover files changed by later turns", () => {
   assert.equal(manual.kind, "manual");
 
   manager.beginTurn("edit data");
+  await manager.ready();
   session.addMessage({ role: "user", content: "edit data" });
   manager.captureFile("data.txt");
   writeFileSync(path.join(cwd, "data.txt"), "v2\n");
@@ -120,7 +123,7 @@ test("checkpoint snapshots include todo state", () => {
   ]);
 });
 
-test("clean git rewind reverts bash changes and is reversible", () => {
+test("clean git rewind reverts bash changes and is reversible", async () => {
   const cwd = workspace();
   writeFileSync(path.join(cwd, "a.txt"), "v1\n");
   try {
@@ -136,6 +139,7 @@ test("clean git rewind reverts bash changes and is reversible", () => {
   const session = Session.create(cwd, "test-model");
   const manager = new CheckpointManager(session);
   manager.beginTurn("bash edits");
+  await manager.ready();
   session.addMessage({ role: "user", content: "bash edits" });
 
   // Simulate changes made by bash: no captureFile calls.
@@ -187,13 +191,14 @@ test("checkpoint formatting is readable", () => {
   assert.match(text, /#8/);
 });
 
-test("unsafe or symlinked targets are skipped", () => {
+test("unsafe or symlinked targets are skipped", async () => {
   const cwd = workspace();
   writeFileSync(path.join(cwd, "real.txt"), "real\n");
   const session = Session.create(cwd, "test-model");
   const manager = new CheckpointManager(session);
 
   manager.beginTurn("edit outside");
+  await manager.ready();
   manager.captureFile("/etc/passwd");
   manager.captureFile("..");
 

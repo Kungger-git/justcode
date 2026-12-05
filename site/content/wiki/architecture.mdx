@@ -14,19 +14,29 @@ tui/                Rust full-screen UI (ratatui)
   src/protocol.rs   event/message types
   src/app.rs        state, key handling, actions
   src/ui.rs         layout, transcript, composer, modals
+  src/inline.rs     inline viewport and scrollback flushing
   src/theme.rs      colour themes and Markdown styles
 src/rpc.ts          headless JSONL backend used by the TUI
 src/cli.ts          line-oriented CLI
+src/acp.ts          ACP server entry point
+src/acp/            newline-delimited JSON-RPC, sessions, session/update
 src/config.ts       defaults, config files, environment, key resolution
 src/dotenv.ts       reads ~/.env and ./.env without touching process.env
 src/agent.ts        the tool loop: stream → tool calls → results → repeat
 src/provider.ts     OpenAI-compatible SSE client, retries, 429 handling
 src/session.ts      conversation state, SQLite persistence, auto-compaction
-src/permissions.ts  allow / ask / deny policy, plan and build modes
+src/permissions.ts  allow / ask / deny policy, plan / build / auto modes
+src/auto-approve.ts small-model risk classifier used by auto mode
+src/sandbox.ts      bubblewrap / Seatbelt command wrapping
+src/subagents.ts    custom agent discovery and concurrency limits
+src/lsp/            lazy language-server clients and post-edit diagnostics
+src/worktree.ts     git worktree listing, creation, and removal
+src/review.ts       diff collection for /review
 src/commands.ts     custom Markdown slash commands
 src/mentions.ts     @file attachment expansion and the fuzzy file list
 src/git.ts          branch and dirty-state lookup for the status bar
-src/tools/          read, write, edit, multiedit, bash, grep, glob, ls, todo
+src/tools/          read, write, edit, multiedit, apply_patch, bash,
+                    background jobs, webfetch, grep, glob, ls, todo, task
 ```
 
 ## The JSONL boundary
@@ -72,8 +82,26 @@ the endpoint's business.
 - Session-wide approvals.
 - `build` mode (writes, edits, and bash ask first).
 - `plan` mode (the default; blocks every non-read-only tool).
+- `auto` mode, which sends ask-level calls to the risk classifier. Classifier failures
+  fail closed, and deny/secret rules always win.
 
-Writes are confined to the workspace unless `allowOutsideWorkspace` is enabled.
+Bash commands are additionally wrapped by `src/sandbox.ts` using bubblewrap or Seatbelt
+when available. Writes are confined to the workspace unless `allowOutsideWorkspace` is
+enabled.
+
+## Editor clients
+
+`src/acp.ts` is a second front end alongside the JSONL RPC backend. It implements the
+Agent Client Protocol over stdio: `initialize`, session setup and loading, prompts,
+cancellation, mode changes, and permission requests. Each ACP session owns a `Controller`,
+so editor clients get the same agent, tools, permissions, and persistence as the TUI.
+
+## Lazy diagnostics
+
+After a file-changing tool runs, `src/lsp/manager.ts` starts the matching language server
+on demand and asks for diagnostics for the edited file. Results are advisory context for
+the model; servers are never started for files that were not edited, and a missing server
+is ignored.
 
 ## Sessions and compaction
 

@@ -1,25 +1,32 @@
 import { digestOutput, summarizeArgs } from "./audit.ts";
 import type { AuditSink } from "./audit.ts";
+import type { RiskClassifier } from "./auto-approve.ts";
+import type { BudgetManager } from "./budget.ts";
 import { changedFiles, PostEditChecks } from "./checks.ts";
 import { isFileTool } from "./checkpoints.ts";
 import type { CheckpointSink } from "./checkpoints.ts";
 import { estimateCostWithPricing } from "./config.ts";
 import type { Config, Pricing } from "./config.ts";
+import type { Critic, TestCritiqueInput } from "./critic.ts";
 import { clearDiffCache } from "./diff-cache.ts";
 import { isAbortError } from "./errors.ts";
 import { invalidateGitInfo } from "./git.ts";
+import { isTestCommand } from "./goal.ts";
+import { LoopDetector } from "./loop-detect.ts";
 import { HookRunner } from "./hooks.ts";
 import type { HookRunner as Hooks } from "./hooks.ts";
 import type { McpManager } from "./mcp/manager.ts";
 import type { ModelRegistry } from "./models/registry.ts";
 import { PermissionManager } from "./permissions.ts";
-import { buildSystemPrompt } from "./prompt.ts";
+import { buildSystemPrompt, instructionsSignature } from "./prompt.ts";
 import type { Provider } from "./provider.ts";
 import type { Session, TurnUsage } from "./session.ts";
 import type { SkillRegistry } from "./skills.ts";
 import { findTool, toolSchemas } from "./tools/index.ts";
 import type { Tool, ToolOutput } from "./tools/index.ts";
+import type { AskUserRequest } from "./tools/ask-user.ts";
 import type { FileStateTracker } from "./tools/file-state.ts";
+import { repairNudge, repairToolCalls } from "./tool-repair.ts";
 import { trace } from "./trace.ts";
 import type { ChatMessage, ImageAttachment, ToolCall } from "./types.ts";
 
@@ -51,6 +58,11 @@ export interface AgentUI {
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<PermissionAnswer>;
+  /** Present a multiple-choice question from the ask_user tool. */
+  askUser?(
+    request: AskUserRequest,
+    signal?: AbortSignal,
+  ): Promise<string | string[]>;
 }
 
 export interface AgentOptions {
@@ -66,11 +78,22 @@ export interface AgentOptions {
   maxIterations?: number;
   fileState?: FileStateTracker;
   checks?: PostEditChecks;
+  lsp?: import("./lsp/manager.ts").LspManager;
   hooks?: HookRunner;
   skills?: SkillRegistry;
   mcp?: McpManager;
   jobs?: import("./tools/background.ts").BackgroundJobs;
   registry?: ModelRegistry;
+  /** Optional small-model classifier used by the auto permission mode. */
+  classifier?: RiskClassifier;
+  /** Hard spend caps and up-front estimates. */
+  budget?: BudgetManager;
+  /** Optional independent critic at plan/test checkpoints. */
+  critic?: Critic;
+  /** Subagents share the parent's budget without resetting its turn totals. */
+  budgetTurn?: boolean;
+  /** Extra system-prompt instructions for a custom subagent. */
+  systemPromptAppend?: string;
   /** Tools available on this turn, including lazily discovered MCP tools. */
   mcpToolSearchThreshold?: number;
 }
@@ -116,15 +139,27 @@ export class Agent {
   private promptCache?: { key: string; value: string };
   private fileState?: FileStateTracker;
   private checks?: PostEditChecks;
+  private lsp?: import("./lsp/manager.ts").LspManager;
   private hooks?: HookRunner;
   private skills?: SkillRegistry;
   private mcp?: McpManager;
   private jobs?: import("./tools/background.ts").BackgroundJobs;
   private registry?: ModelRegistry;
+  private classifier?: RiskClassifier;
+  private budget?: BudgetManager;
+  private critic?: Critic;
+  private budgetTurn: boolean;
+  private systemPromptAppend?: string;
   private mcpThreshold: number;
   private steering: string[] = [];
   private running = false;
   private stopHookRan = false;
+  private currentInput = "";
+  private failureStreak = 0;
+  private repairNudges = 0;
+  private testCheckpointDone = false;
+  private planCheckpointDone = false;
+  private loop: LoopDetector;
 
   constructor(options: AgentOptions) {
     this.provider = options.provider;
@@ -139,12 +174,22 @@ export class Agent {
     this.maxIterations = options.maxIterations ?? 50;
     this.fileState = options.fileState;
     this.checks = options.checks;
+    this.lsp = options.lsp;
     this.hooks = options.hooks;
     this.skills = options.skills;
     this.mcp = options.mcp;
     this.jobs = options.jobs;
     this.registry = options.registry;
+    this.classifier = options.classifier;
+    this.budget = options.budget;
+    this.critic = options.critic;
+    this.budgetTurn = options.budgetTurn !== false;
+    this.systemPromptAppend = options.systemPromptAppend;
     this.mcpThreshold = options.mcpToolSearchThreshold ?? options.config.mcpToolSearchThreshold;
+    this.loop = new LoopDetector({
+      window: options.config.goal.loopWindow,
+      maxStall: options.config.goal.maxStall,
+    });
   }
 
   /** True while a turn is executing; used by the controller to route steering. */
@@ -171,7 +216,8 @@ export class Agent {
   get systemPrompt(): string {
     const plan = this.permissions.isPlanMode();
     const skillIndex = this.skills?.promptIndex() ?? "";
-    const key = `${this.session.cwd}\0${this.config.model}\0${plan}\0${skillIndex}`;
+    const instructions = instructionsSignature(this.session.cwd);
+    const key = `${this.session.cwd}\0${this.config.model}\0${plan}\0${skillIndex}\0${instructions}\0${this.systemPromptAppend ?? ""}`;
     if (this.promptCache?.key !== key) {
       const started = performance.now();
       const base = buildSystemPrompt(
@@ -180,7 +226,10 @@ export class Agent {
         plan,
         this.config.model,
       );
-      const value = skillIndex ? `${base}\n\n${skillIndex}` : base;
+      const sections = [base];
+      if (skillIndex) sections.push(skillIndex);
+      if (this.systemPromptAppend) sections.push(`## Custom agent instructions\n${this.systemPromptAppend}`);
+      const value = sections.join("\n\n");
       this.promptCache = { key, value };
       trace("system prompt built", {
         ms: Number((performance.now() - started).toFixed(1)),
@@ -206,6 +255,13 @@ export class Agent {
     clearDiffCache();
     this.running = true;
     this.stopHookRan = false;
+    this.currentInput = input;
+    this.failureStreak = 0;
+    this.repairNudges = 0;
+    this.testCheckpointDone = false;
+    this.planCheckpointDone = false;
+    this.loop.reset();
+    if (this.budget && this.budgetTurn) this.budget.beginTurn();
     try {
       this.checkpoints?.beginTurn(input);
     } catch {
@@ -213,6 +269,8 @@ export class Agent {
     }
     const beforeInput = this.session.inputTokens;
     const beforeOutput = this.session.outputTokens;
+    const beforeCacheRead = this.session.cacheReadTokens;
+    const beforeCacheWrite = this.session.cacheWriteTokens;
     const started = Date.now();
     try {
       await this.runTurn(input, signal);
@@ -220,18 +278,28 @@ export class Agent {
       this.running = false;
       const inputTokens = Math.max(0, this.session.inputTokens - beforeInput);
       const outputTokens = Math.max(0, this.session.outputTokens - beforeOutput);
+      const cacheReadTokens = Math.max(0, this.session.cacheReadTokens - beforeCacheRead);
+      const cacheWriteTokens = Math.max(0, this.session.cacheWriteTokens - beforeCacheWrite);
       try {
+        const budgetCost = this.budgetTurn ? this.budget?.turnCostUsd : undefined;
         const usage = this.session.recordTurn({
-          model: this.config.model,
+          model: this.provider.modelId,
           inputTokens,
           outputTokens,
-          cost: estimateCostWithPricing(this.pricing, inputTokens, outputTokens),
+          cost:
+            budgetCost !== undefined && budgetCost > 0
+              ? budgetCost
+              : estimateCostWithPricing(this.pricing, inputTokens, outputTokens, {
+                  cachedInputTokens: cacheReadTokens,
+                  cacheWriteTokens,
+                }),
           durationMs: Date.now() - started,
         });
         this.ui.onTurnUsage?.(usage);
       } catch {
         // Usage accounting must never break a turn.
       }
+      if (!this.config.fallback.sticky) this.provider.restoreBaseModel();
       await this.runStopHook(signal);
     }
   }
@@ -326,7 +394,7 @@ export class Agent {
         try {
           const compacted = compactBlocked
             ? false
-            : await this.session.compact(this.provider, this.config, signal);
+            : await this.session.compact(this.provider, this.config, signal, this.budget);
           if (compacted) this.ui.onNotice?.("Compacted earlier messages to free context.");
         } catch (error) {
           if (isAbortError(error)) throw error;
@@ -339,11 +407,20 @@ export class Agent {
       // history before every request so providers do not reject it.
       this.session.fillCancelledToolCalls();
 
+      const iterationStart = this.session.messages.length;
       const messages: ChatMessage[] = [
         { role: "system", content: this.systemPrompt },
         ...this.session.messages,
       ];
       const schemas = toolSchemas(this.availableTools());
+      const estimate = this.budget?.estimate(
+        messages,
+        schemas,
+        this.provider.chainModels(),
+      );
+      const reservation = estimate
+        ? this.budget?.reserve(estimate, "agent request")
+        : undefined;
       let streamedText = "";
       let streamedReasoning = "";
       const requestStarted = Date.now();
@@ -369,6 +446,7 @@ export class Agent {
           },
         });
       } catch (error) {
+        this.budget?.release(reservation);
         if (isAbortError(error)) {
           if (streamedText.trim().length > 0) {
             this.session.addMessage({ role: "assistant", content: streamedText });
@@ -378,37 +456,84 @@ export class Agent {
         throw error;
       }
 
+      if (this.budget) {
+        const usage = result.usage;
+        this.budget.settle(reservation, {
+          model: this.provider.modelId,
+          inputTokens: usage?.input_tokens ?? usage?.prompt_tokens ?? 0,
+          outputTokens: usage?.completion_tokens ?? usage?.output_tokens ?? 0,
+          cachedInputTokens:
+            usage?.prompt_tokens_details?.cached_tokens ?? usage?.cache_read_input_tokens,
+          cacheWriteTokens: usage?.cache_creation_input_tokens,
+        });
+      }
+
       this.session.addUsage(result.usage);
       this.ui.onUsage?.();
 
+      const repaired = repairToolCalls(result, this.availableTools(), this.config.toolRepair);
+      let repairedCalls = repaired.calls;
+      let repairedContent = repaired.content;
+      if (repaired.issues.length > 0) {
+        const assistant: ChatMessage = {
+          role: "assistant",
+          content: repairedContent,
+        };
+        if (repairedCalls.length > 0) assistant.tool_calls = repairedCalls;
+        this.session.addMessage(assistant);
+        for (const call of repairedCalls) {
+          this.appendToolResult(
+            call.id,
+            `Error: invalid arguments for ${call.function.name}. ${repaired.issues.join("; ")}`,
+          );
+        }
+        if (this.repairNudges < this.config.toolRepair.nudgeRetries) {
+          this.repairNudges++;
+          this.session.addMessage({
+            role: "user",
+            content: repairNudge(repaired.issues, this.availableTools()),
+          });
+          this.ui.onNotice?.(
+            "The model returned a malformed tool call; asking it to correct the call.",
+          );
+          continue;
+        }
+        this.ui.onNotice?.(
+          `Tool call could not be repaired: ${repaired.issues.join("; ")}`,
+        );
+        return;
+      }
+      this.repairNudges = 0;
+
       const assistant: ChatMessage = {
         role: "assistant",
-        content: result.content.length > 0 ? result.content : "",
+        content: repairedContent.length > 0 ? repairedContent : "",
       };
-      if (result.toolCalls.length > 0) assistant.tool_calls = result.toolCalls;
+      if (repairedCalls.length > 0) assistant.tool_calls = repairedCalls;
       if (result.reasoning.length > 0) assistant.reasoning = result.reasoning;
       if (result.reasoningDetails?.length) assistant.reasoningDetails = result.reasoningDetails;
       this.session.addMessage(assistant);
 
-      if (result.toolCalls.length === 0) {
-        if (result.finishReason === "length" && result.content.trim().length === 0) {
+      if (repairedCalls.length === 0) {
+        if (result.finishReason === "length" && repairedContent.trim().length === 0) {
           this.ui.onNotice?.("The model hit its output limit before answering. Try a narrower request.");
         }
+        if (await this.reviewPlan(repairedContent, signal)) continue;
         return;
       }
 
       try {
         let index = 0;
-        while (index < result.toolCalls.length) {
+        while (index < repairedCalls.length) {
           if (signal?.aborted) {
-            for (const pending of result.toolCalls.slice(index)) {
+            for (const pending of repairedCalls.slice(index)) {
               this.appendToolResult(pending.id, "Error: cancelled before the tool ran.");
             }
             break;
           }
 
-          if (!this.canRunInParallel(result.toolCalls[index])) {
-            await this.executeToolCall(result.toolCalls[index], signal);
+          if (!this.canRunInParallel(repairedCalls[index])) {
+            await this.executeToolCall(repairedCalls[index], signal);
             index++;
             continue;
           }
@@ -417,10 +542,10 @@ export class Agent {
           // them together instead of paying their latency one after another.
           const batch: ToolCall[] = [];
           while (
-            index < result.toolCalls.length &&
-            this.canRunInParallel(result.toolCalls[index])
+            index < repairedCalls.length &&
+            this.canRunInParallel(repairedCalls[index])
           ) {
-            batch.push(result.toolCalls[index]);
+            batch.push(repairedCalls[index]);
             index++;
           }
           if (batch.length === 1) {
@@ -454,11 +579,99 @@ export class Agent {
           this.session.fillCancelledToolCalls();
         }
       }
+
+      const repeated = this.loop.observeMessages(
+        this.session.messages.slice(iterationStart),
+      );
+      if (repeated) {
+        const kind = repeated.startsWith("text:") ? "answer" : "tool call";
+        this.ui.onNotice?.(`Detected a repeated ${kind}; trying a stronger model.`);
+        if (this.config.fallback.onToolFailure) {
+          this.escalateFor(`repeated ${kind}`);
+        }
+      }
     }
 
     this.ui.onNotice?.(
       `Stopped after ${this.maxIterations} tool iterations without finishing. Ask the model to continue.`,
     );
+  }
+
+  /** Escalate to the next fallback model when one is available. */
+  private escalateFor(reason: string): boolean {
+    if (!this.provider.hasFallback) return false;
+    return this.provider.escalate(reason);
+  }
+
+  /**
+   * Ask the critic to review a plan before the turn ends. Returns true when
+   * the turn should continue so the model can revise.
+   */
+  private async reviewPlan(plan: string, signal?: AbortSignal): Promise<boolean> {
+    if (
+      !this.critic ||
+      this.planCheckpointDone ||
+      !this.permissions.isPlanMode() ||
+      !this.critic.handles("plan") ||
+      plan.trim().length === 0
+    ) {
+      return false;
+    }
+    this.planCheckpointDone = true;
+    const context = this.session.messages
+      .slice(-6)
+      .map((message) => `${message.role}: ${(message.content ?? "").slice(0, 800)}`)
+      .join("\n");
+    const review = await this.critic.reviewPlan(
+      { request: this.currentInput, plan, context },
+      this.provider.modelId,
+      signal,
+    );
+    if (!review) return false;
+    if (review.findings.length === 0) {
+      this.ui.onNotice?.("Critic reviewed the plan and found no issues.");
+      return false;
+    }
+    const text = this.critic.format("plan", review);
+    this.session.addMessage({ role: "user", content: text });
+    if (this.critic.shouldBlock(review)) {
+      this.ui.onNotice?.("Critic blocked the plan; asking the model to revise it.");
+      if (this.config.fallback.onCriticBlock) this.escalateFor("critic blocked the plan");
+      return true;
+    }
+    this.ui.onNotice?.(text);
+    return false;
+  }
+
+  /** Run the test checkpoint critic at most once per turn. */
+  private async reviewTests(
+    output: string,
+    files: string[],
+    failed: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.critic || this.testCheckpointDone || !this.critic.handles("tests")) return;
+    if (this.config.critic.tests === "failures" && !failed) return;
+    this.testCheckpointDone = true;
+    const review = await this.critic.reviewTests(
+      {
+        request: this.currentInput,
+        output,
+        files,
+        failed,
+      },
+      this.provider.modelId,
+      signal,
+    );
+    if (!review || review.findings.length === 0) return;
+    const text = this.critic.format("tests", review);
+    this.session.addMessage({ role: "user", content: text });
+    if (this.critic.shouldBlock(review)) {
+      this.ui.onNotice?.("Critic blocked the test result; asking the model to address it.");
+      if (this.config.fallback.onCriticBlock) this.escalateFor("critic blocked the tests");
+    } else {
+      this.ui.onNotice?.(text);
+    }
   }
 
   /** Tools exposed on this iteration, including active/lazy MCP tools. */
@@ -533,13 +746,29 @@ export class Agent {
     }
 
     const summary = tool.summarize?.(args) ?? "";
-    const decision = this.permissions.decide(tool.name, tool.readOnly, tool.planSafe === true, args);
+    let decision = this.permissions.decide(tool.name, tool.readOnly, tool.planSafe === true, args);
+    let classifierNote: string | undefined;
+    if (
+      decision === "ask" &&
+      this.permissions.isAutoMode() &&
+      this.classifier?.handles(tool.name)
+    ) {
+      const verdict = await this.classifier.classify(tool.name, args, summary, signal);
+      if (verdict && this.classifier.allows(verdict)) {
+        decision = "allow";
+        classifierNote = `auto-approved: ${this.classifier.describe(verdict)}`;
+        this.ui.onNotice?.(`Auto-approved ${tool.name}: ${verdict.risk} risk.`);
+      } else if (verdict) {
+        classifierNote = `needs approval: ${this.classifier.describe(verdict)}`;
+      }
+    }
 
     this.auditEvent("tool_decision", {
       tool: tool.name,
       call_id: call.id,
       summary,
       decision,
+      classifier: classifierNote,
       args: summarizeArgs(tool.name, args),
     });
 
@@ -640,7 +869,10 @@ export class Agent {
     let output: string;
     let images: ImageAttachment[] = [];
     let isError = false;
+    let checkFailed = false;
     const touched = changedFiles(tool.name, args);
+    const isTestRun =
+      tool.name === "bash" && isTestCommand(String(args.command ?? ""));
     try {
       const result: ToolOutput = await tool.execute(args, {
         cwd: this.session.cwd,
@@ -653,6 +885,11 @@ export class Agent {
           checks: this.checks,
           skills: this.skills,
           mcp: this.mcp,
+          session: this.session,
+          askUser: this.ui.askUser
+            ? (request, askSignal) => this.ui.askUser!(request, askSignal)
+            : undefined,
+          onNotice: (text) => this.ui.onNotice?.(text),
         },
       });
       output = typeof result === "string" ? result : result.text;
@@ -666,10 +903,22 @@ export class Agent {
           });
           if (checks) {
             output = `${output}\n\n${checks.text}`;
-            if (checks.failed) isError = true;
+            if (checks.failed) {
+              checkFailed = true;
+              isError = true;
+            }
           }
         } catch (error) {
           output = `${output}\n\nPost-edit checks could not run: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+
+      if (!isError && touched.length > 0 && this.lsp?.enabled) {
+        try {
+          const diagnostics = await this.lsp.diagnostics(touched, this.session.cwd, signal);
+          if (diagnostics) output = `${output}\n\n${diagnostics}`;
+        } catch {
+          // Diagnostics are advisory; never fail the edit because of them.
         }
       }
 
@@ -699,6 +948,7 @@ export class Agent {
           );
         }
       }
+
     } catch (error) {
       if (isAbortError(error)) {
         this.auditEvent("tool_result", {
@@ -725,7 +975,27 @@ export class Agent {
     });
     this.ui.onToolEnd?.(call.id, tool.name, output, duration, isError);
     trace("tool done", { tool: tool.name, id: call.id, ms: duration, error: isError });
+    if (isError) {
+      this.failureStreak++;
+      const escalationEnabled = checkFailed
+        ? this.config.fallback.onCheckFailure
+        : this.config.fallback.onToolFailure;
+      if (
+        escalationEnabled &&
+        this.failureStreak >= this.config.fallback.escalateAfter
+      ) {
+        this.failureStreak = 0;
+        this.escalateFor(
+          checkFailed ? "post-edit checks failed repeatedly" : `${tool.name} failed repeatedly`,
+        );
+      }
+    } else {
+      this.failureStreak = 0;
+    }
     this.appendToolResult(call.id, output);
+    if (isTestRun || (touched.length > 0 && this.checks?.enabled && isError)) {
+      await this.reviewTests(output, touched, isError, signal);
+    }
     if (images.length > 0) {
       this.session.addMessage({
         role: "user",

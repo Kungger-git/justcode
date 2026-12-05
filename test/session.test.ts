@@ -3,9 +3,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { BudgetManager } from "../src/budget.ts";
 import { defaultConfig } from "../src/config.ts";
 import { Provider } from "../src/provider.ts";
 import { Session } from "../src/session.ts";
+import { todoTool } from "../src/tools/todo.ts";
 import { startMockServer } from "./mock-server.ts";
 
 process.env.XDG_DATA_HOME = mkdtempSync(path.join(tmpdir(), "justcode-session-"));
@@ -36,6 +38,102 @@ test("sessions persist and reload", () => {
     { role: "assistant", content: "hi" },
   ]);
   assert.equal(Session.latest(cwd)?.id, session.id);
+});
+
+test("todo lists are scoped to a session and survive a reload", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-todos-"));
+  const config = defaultConfig();
+  const session = Session.create(cwd, "test-model");
+  const other = Session.create(cwd, "test-model");
+
+  await todoTool.execute(
+    { action: "add", text: "inspect the parser" },
+    { cwd, config, services: { session } },
+  );
+
+  assert.deepEqual(session.todos, [
+    { id: 1, text: "inspect the parser", status: "pending" },
+  ]);
+  assert.deepEqual(other.todos, []);
+  assert.deepEqual(Session.load(session.id).todos, session.todos);
+  assert.deepEqual(Session.load(other.id).todos, []);
+});
+
+test("records Anthropic cache tokens in the prompt total", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-cache-"));
+  const session = Session.create(cwd, "test-model");
+  session.addUsage({
+    input_tokens: 100,
+    cache_read_input_tokens: 50,
+    cache_creation_input_tokens: 25,
+    output_tokens: 10,
+  });
+  assert.equal(session.inputTokens, 175);
+  assert.equal(session.outputTokens, 10);
+  assert.equal(session.cacheReadTokens, 50);
+  assert.equal(session.cacheWriteTokens, 25);
+  assert.equal(session.lastPromptTokens, 175);
+  assert.equal(session.contextTokens(), 175);
+});
+
+test("absorbUsage adds a subagent's totals without changing the context meter", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-child-"));
+  const parent = Session.create(cwd, "test-model");
+  parent.addUsage({ prompt_tokens: 100, completion_tokens: 10 });
+  const child = new Session({ cwd, model: "test-model", persist: false });
+  child.addUsage({
+    prompt_tokens: 40,
+    completion_tokens: 5,
+    prompt_tokens_details: { cached_tokens: 20 },
+  });
+  parent.absorbUsage(child);
+  assert.equal(parent.inputTokens, 140);
+  assert.equal(parent.outputTokens, 15);
+  assert.equal(parent.cacheReadTokens, 20);
+  assert.equal(parent.lastPromptTokens, 100);
+  assert.equal(parent.contextTokens(), 100);
+});
+
+test("ephemeral sessions never write messages to SQLite", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-ephemeral-"));
+  const session = new Session({ cwd, model: "test-model", persist: false });
+  session.addMessage({ role: "user", content: "child only" });
+  session.save();
+  assert.equal(
+    Session.list(100).some((entry) => entry.id === session.id),
+    false,
+  );
+});
+
+test("compaction uses the provider's reported prompt size", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-context-"));
+  const session = Session.create(cwd, "test-model");
+  for (let i = 0; i < 10; i++) {
+    session.addMessage({ role: "user", content: "short" });
+  }
+  const config = defaultConfig();
+  config.contextWindow = 1000;
+  config.compactAt = 0.5;
+  config.maxTokens = 100;
+  assert.equal(session.shouldCompact(config), false);
+  session.addUsage({ prompt_tokens: 900, completion_tokens: 10 });
+  assert.equal(session.shouldCompact(config), true);
+  assert.equal(session.contextTokens(), 900);
+});
+
+test("compaction trusts a small reported prompt size over a large estimate", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-context-small-"));
+  const session = Session.create(cwd, "test-model");
+  for (let i = 0; i < 20; i++) {
+    session.addMessage({ role: "user", content: "x".repeat(2000) });
+  }
+  const config = defaultConfig();
+  config.contextWindow = 1000;
+  config.compactAt = 0.5;
+  config.maxTokens = 100;
+  assert.ok(session.estimatedTokens() > 400);
+  session.addUsage({ prompt_tokens: 100, completion_tokens: 10 });
+  assert.equal(session.shouldCompact(config), false);
 });
 
 test("fork copies a session without mutating the original", () => {
@@ -160,4 +258,63 @@ test("compaction falls back to dropping messages when the model fails", async ()
   assert.equal(compacted, true);
   assert.match(session.messages[0].content ?? "", /dropped/);
   assert.equal(session.messages.length, 9);
+});
+
+test("sessions can be renamed, exported, and deleted", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-session-manage-"));
+  const session = Session.create(cwd, "test-model");
+  session.addMessage({ role: "user", content: "explain the parser" });
+  session.addMessage({
+    role: "assistant",
+    content: "It parses tokens.",
+    reasoning: "consider the grammar",
+    tool_calls: [
+      {
+        id: "call_1",
+        type: "function",
+        function: { name: "read", arguments: '{"path":"src/parser.ts"}' },
+      },
+    ],
+  });
+  session.addMessage({
+    role: "tool",
+    tool_call_id: "call_1",
+    content: "export const parser = true;",
+  });
+  session.save();
+
+  Session.rename(session.id, "Parser notes");
+  assert.equal(Session.load(session.id).title, "Parser notes");
+
+  const markdown = Session.exportMarkdown(session.id);
+  assert.match(markdown, /^# Parser notes/m);
+  assert.match(markdown, /explain the parser/);
+  assert.match(markdown, /It parses tokens\./);
+  assert.match(markdown, /consider the grammar/);
+  assert.match(markdown, /Tool call: read/);
+  assert.match(markdown, /export const parser = true;/);
+
+  assert.equal(Session.delete(session.id), true);
+  assert.throws(() => Session.load(session.id), /Session not found/);
+  assert.equal(Session.delete(session.id), false);
+});
+
+test("compaction drops context without calling the model when the budget is exhausted", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-compact-budget-"));
+  const provider = providerFor("http://127.0.0.1:1/v1");
+  const session = Session.create(cwd, "test-model");
+  for (let i = 0; i < 20; i++) {
+    session.addMessage({ role: "user", content: `message ${i} `.repeat(50) });
+  }
+
+  const config = defaultConfig();
+  config.budget.sessionUsd = 0.000001;
+  const budget = new BudgetManager(config, () => ({ input: 1, output: 1 }), [
+    "test-model",
+  ]);
+
+  const compacted = await session.compact(provider, config, undefined, budget);
+  assert.equal(compacted, true);
+  assert.match(session.messages[0].content ?? "", /dropped/);
+  assert.equal(budget.snapshot().spent_usd, 0);
 });

@@ -101,11 +101,16 @@ test("validates MCP, hooks, checks, skills, and permission rules from config", (
   assert.equal(config.postEditChecks[0].name, "npm");
   assert.deepEqual(config.postEditChecks[0].globs, ["src/**/*.ts"]);
   assert.deepEqual(
-    config.permissionRules.map((rule) => [rule.tool, rule.pattern, rule.mode]),
+    config.permissionRules.slice(-2).map((rule) => [rule.tool, rule.pattern, rule.mode]),
     [
       ["bash", "npm test*", "allow"],
       ["write", "docs/*", "deny"],
     ],
+  );
+  assert.ok(
+    config.permissionRules.some(
+      (rule) => rule.pattern === ".env" && rule.mode === "deny",
+    ),
   );
 });
 

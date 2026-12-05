@@ -106,10 +106,20 @@ export class McpManager {
     for (const name of names) this.active.add(name);
   }
 
+  private toolEnabled(entry: Entry, tool: string): boolean {
+    const enabled = entry.config.enabledTools;
+    if (enabled && enabled.length > 0 && !enabled.includes(tool)) return false;
+    const disabled = entry.config.disabledTools;
+    if (disabled && disabled.includes(tool)) return false;
+    return true;
+  }
+
   allTools(): Tool[] {
+    const manager = this;
     const tools: Tool[] = [];
     for (const entry of this.entries.values()) {
       for (const definition of entry.state.tools) {
+        if (!this.toolEnabled(entry, definition.name)) continue;
         const name = mcpToolName(entry.name, definition.name);
         tools.push({
           name,
@@ -121,7 +131,7 @@ export class McpManager {
             return json.length > 120 ? `${json.slice(0, 120)}…` : json;
           },
           async execute(args, ctx) {
-            return this.call(entry.name, definition.name, args, ctx.signal);
+            return manager.call(entry.name, definition.name, args, ctx.signal);
           },
         });
       }
@@ -190,6 +200,7 @@ export class McpManager {
   }
 
   toolSearchTool(): Tool {
+    const manager = this;
     return {
       name: "tool_search",
       description:
@@ -209,7 +220,7 @@ export class McpManager {
         return String(args.query ?? "");
       },
       async execute(args) {
-        const matches = this.search(
+        const matches = manager.search(
           stringArg(args, "query"),
           typeof args.limit === "number" ? Math.max(1, Math.min(20, args.limit)) : 8,
         );

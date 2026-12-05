@@ -66,3 +66,25 @@ test("bash does not spawn a command after cancellation", async () => {
   );
   assert.equal(existsSync(marker), false);
 });
+
+test("bash blocks an install whose package does not exist", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-bash-"));
+  const config = defaultConfig();
+  const marker = path.join(cwd, "should-not-exist");
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("not found", { status: 404 });
+  try {
+    await assert.rejects(
+      bashTool.execute(
+        {
+          command: `npm install definitely-not-a-real-package && node -e "require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')"`,
+        },
+        { cwd, config },
+      ),
+      /did not find/,
+    );
+    assert.equal(existsSync(marker), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

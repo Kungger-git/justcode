@@ -48,6 +48,18 @@ export interface McpServerConfig {
   cwd?: string;
   url?: string;
   headers?: Record<string, string>;
+  /** When set, only these MCP tool names are exposed. */
+  enabledTools?: string[];
+  /** These MCP tool names are always hidden. */
+  disabledTools?: string[];
+}
+
+/** A named endpoint/key/model bundle selected with `--profile`. */
+export interface ProfileConfig {
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  provider?: ProviderKind;
 }
 
 export interface HookConfig {
@@ -79,6 +91,131 @@ export interface WebsearchConfig {
   provider?: "brave" | "tavily";
 }
 
+/** Small-model classifier used by the `auto` permission mode. */
+export interface AutoApproveConfig {
+  /** Defaults to `smallModel`, then the active model. */
+  model?: string;
+  timeoutMs: number;
+  /** Only this risk level is auto-approved; anything higher asks. */
+  maxRisk: "low" | "medium" | "high";
+  /** Ask-level tools that may be classified. */
+  tools: string[];
+}
+
+/** Ordered model chain used when the active model keeps failing. */
+export interface FallbackConfig {
+  /** Models to try after the active model, weakest to strongest. */
+  chain: string[];
+  /** Consecutive tool/check failures before escalating. */
+  escalateAfter: number;
+  onProviderError: boolean;
+  onToolFailure: boolean;
+  onCheckFailure: boolean;
+  onCriticBlock: boolean;
+  /** Keep the escalated model after the turn instead of restoring the original. */
+  sticky: boolean;
+  maxEscalations: number;
+}
+
+export type CriticCheckpoint = "plan" | "tests";
+
+/** Optional independent review at plan and test checkpoints. */
+export interface CriticConfig {
+  enabled: boolean;
+  /** A model from a different family than the active model. */
+  model?: string;
+  /** Optional profile that supplies the endpoint and key. */
+  profile?: string;
+  on: CriticCheckpoint[];
+  /** Review every test checkpoint or only failures. */
+  tests: "failures" | "always";
+  blockSeverity: "none" | "medium" | "high";
+  maxRounds: number;
+  timeoutMs: number;
+  allowSameFamily: boolean;
+}
+
+/** Repair tool calls that open models return as text. */
+export interface ToolRepairConfig {
+  enabled: boolean;
+  parseTextCalls: boolean;
+  validateArguments: boolean;
+  nudgeRetries: number;
+}
+
+/** Hard spend limits and up-front request estimates. */
+export interface BudgetConfig {
+  sessionUsd?: number;
+  turnUsd?: number;
+  dailyUsd?: number;
+  estimate: "max" | "expected";
+  expectedOutputTokens?: number;
+  unknownPricing: "block" | "warn" | "allow";
+  reserve: boolean;
+}
+
+/** `/goal` judge settings and loop limits. */
+export interface GoalConfig {
+  judgeModel?: string;
+  judgeProfile?: string;
+  maxIterations: number;
+  maxStall: number;
+  loopWindow: number;
+  judgeTimeoutMs: number;
+  allowSameFamily: boolean;
+}
+
+/** Registry checks before package installs and newly added imports. */
+export interface PackageCheckConfig {
+  enabled: boolean;
+  installMode: "block" | "warn";
+  importMode: "block" | "warn";
+  timeoutMs: number;
+  cacheTtlMs: number;
+  onNetworkError: "block" | "warn";
+  registries: Record<string, string>;
+}
+
+export type SandboxMode = "auto" | "required" | "off";
+
+export interface SandboxConfig {
+  /** `auto` falls back to an unsandboxed run when no helper is available. */
+  mode: SandboxMode;
+  /** Allow network access inside the sandbox. */
+  network: boolean;
+  /** Extra absolute paths (or paths relative to the workspace) writable in the sandbox. */
+  writablePaths: string[];
+}
+
+export interface LspServerConfig {
+  command: string;
+  args?: string[];
+  /** File extensions handled by this server, including the leading dot. */
+  extensions?: string[];
+  /** Language id sent to the server; defaults to the extension without a dot. */
+  languageId?: string;
+}
+
+export interface LspConfig {
+  enabled: boolean;
+  timeoutMs: number;
+  /** Extra or overriding servers keyed by a friendly name. */
+  servers: Record<string, LspServerConfig>;
+}
+
+export interface AgentsConfig {
+  /** Maximum number of child agents running at once. */
+  maxConcurrency: number;
+  /** Extra directories that contain agent Markdown files. */
+  dirs: string[];
+}
+
+export interface WorktreeConfig {
+  /** Directory that holds created worktrees. Defaults under the data directory. */
+  dir?: string;
+  branchPrefix: string;
+}
+
 export interface Config {
   model: string;
   baseUrl: string;
@@ -99,6 +236,23 @@ export interface Config {
   roundTripReasoning: boolean;
   /** Optional cheaper model for the task subagent. */
   smallModel?: string;
+  /** Ordered model chain for provider failures and repeated tool failures. */
+  fallback: FallbackConfig;
+  /** Optional independent critic at plan and test checkpoints. */
+  critic: CriticConfig;
+  /** Repairs tool calls returned as text and validates arguments. */
+  toolRepair: ToolRepairConfig;
+  /** Hard spend caps and up-front estimates. */
+  budget: BudgetConfig;
+  /** `/goal` judge model and loop limits. */
+  goal: GoalConfig;
+  /** Package registry checks before installs and new imports. */
+  packageCheck: PackageCheckConfig;
+  autoApprove: AutoApproveConfig;
+  sandbox: SandboxConfig;
+  lsp: LspConfig;
+  agents: AgentsConfig;
+  worktree: WorktreeConfig;
   permissions: Record<string, PermissionMode>;
   /** Rules parsed from keys such as `bash(npm test*)`. */
   permissionRules: PermissionRule[];
@@ -110,6 +264,61 @@ export interface Config {
   websearch?: WebsearchConfig;
   /** Optional token prices for the status line. Purely informational. */
   pricing?: Pricing;
+  /** Named endpoint/key/model bundles selected with `--profile`. */
+  profiles: Record<string, ProfileConfig>;
+  /** Profile applied automatically when none is passed on the command line. */
+  profile?: string;
+  /** Ring the terminal bell when a notification is shown. */
+  bell: boolean;
+}
+
+/** File tools that must never read or modify credential-looking paths. */
+const SECRET_FILE_TOOLS = ["read", "write", "edit", "multiedit", "apply_patch"] as const;
+
+/**
+ * Default deny rules for secrets. They are ordinary permission rules so they
+ * show up in `permissionRules` and can be inspected, but deny always wins.
+ */
+export function secretPermissionRules(): PermissionRule[] {
+  const patterns = [
+    ".env",
+    ".env*",
+    "*/.env*",
+    "*.pem",
+    "*/*.pem",
+    ".ssh/*",
+    "*/.ssh/*",
+    "~/.ssh/*",
+    "id_rsa",
+    "*/id_rsa",
+    "id_ed25519",
+    "*/id_ed25519",
+  ];
+  const rules: PermissionRule[] = [];
+  for (const tool of SECRET_FILE_TOOLS) {
+    for (const pattern of patterns) {
+      rules.push({ tool, pattern, mode: "deny" });
+    }
+  }
+  return rules;
+}
+
+/** Apply a named profile to a config in place. */
+export function applyProfile(config: Config, name: string): void {
+  const profile = config.profiles[name];
+  if (!profile) {
+    const names = Object.keys(config.profiles);
+    throw new Error(
+      `Unknown profile "${name}".` +
+        (names.length > 0 ? ` Available: ${names.join(", ")}.` : " No profiles are configured."),
+    );
+  }
+  if (profile.baseUrl !== undefined) {
+    config.baseUrl = profile.baseUrl.replace(/\/+$/, "");
+  }
+  if (profile.apiKey !== undefined) config.apiKey = profile.apiKey;
+  if (profile.model !== undefined) config.model = profile.model;
+  if (profile.provider !== undefined) config.provider = profile.provider;
 }
 
 export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
@@ -164,23 +373,109 @@ export function defaultConfig(): Config {
     reasoningEffort: undefined,
     roundTripReasoning: true,
     smallModel: undefined,
+    fallback: {
+      chain: [],
+      escalateAfter: 2,
+      onProviderError: true,
+      onToolFailure: true,
+      onCheckFailure: true,
+      onCriticBlock: true,
+      sticky: false,
+      maxEscalations: 3,
+    },
+    critic: {
+      enabled: false,
+      model: undefined,
+      profile: undefined,
+      on: ["plan", "tests"],
+      tests: "failures",
+      blockSeverity: "high",
+      maxRounds: 1,
+      timeoutMs: 60_000,
+      allowSameFamily: false,
+    },
+    toolRepair: {
+      enabled: true,
+      parseTextCalls: true,
+      validateArguments: true,
+      nudgeRetries: 2,
+    },
+    budget: {
+      sessionUsd: undefined,
+      turnUsd: undefined,
+      dailyUsd: undefined,
+      estimate: "max",
+      expectedOutputTokens: undefined,
+      unknownPricing: "block",
+      reserve: true,
+    },
+    goal: {
+      judgeModel: undefined,
+      judgeProfile: undefined,
+      maxIterations: 8,
+      maxStall: 3,
+      loopWindow: 4,
+      judgeTimeoutMs: 60_000,
+      allowSameFamily: false,
+    },
+    packageCheck: {
+      enabled: true,
+      installMode: "block",
+      importMode: "warn",
+      timeoutMs: 5_000,
+      cacheTtlMs: 24 * 60 * 60 * 1000,
+      onNetworkError: "warn",
+      registries: {},
+    },
+    autoApprove: {
+      model: undefined,
+      timeoutMs: 4_000,
+      maxRisk: "low",
+      tools: ["bash"],
+    },
+    sandbox: {
+      mode: "auto",
+      network: true,
+      writablePaths: [],
+    },
+    lsp: {
+      enabled: true,
+      timeoutMs: 1_500,
+      servers: {},
+    },
+    agents: {
+      maxConcurrency: 4,
+      dirs: [],
+    },
+    worktree: {
+      dir: undefined,
+      branchPrefix: "justcode/",
+    },
     permissions: {
       read: "allow",
       glob: "allow",
       grep: "allow",
       ls: "allow",
       todo: "allow",
+      bash_output: "allow",
+      webfetch: "allow",
+      websearch: "allow",
+      skill: "allow",
+      task: "allow",
       write: "ask",
       edit: "ask",
       multiedit: "ask",
       bash: "ask",
     },
-    permissionRules: [],
+    permissionRules: secretPermissionRules(),
     mcpServers: {},
     mcpToolSearchThreshold: 20,
     hooks: [],
     postEditChecks: [],
     skillsDirs: [],
+    profiles: {},
+    profile: undefined,
+    bell: false,
   };
 }
 
@@ -193,23 +488,14 @@ export function estimateCostWithPricing(
 ): number | undefined {
   if (!pricing) return undefined;
   const cached = Math.max(0, Math.min(inputTokens, cache.cachedInputTokens ?? 0));
-  const cacheWrites = Math.max(0, cache.cacheWriteTokens ?? 0);
-  const fresh = Math.max(0, inputTokens - cached);
+  const cacheWrites = Math.max(0, Math.min(inputTokens - cached, cache.cacheWriteTokens ?? 0));
+  const fresh = Math.max(0, inputTokens - cached - cacheWrites);
   const cost =
     (fresh / 1_000_000) * pricing.input +
     (cached / 1_000_000) * (pricing.cacheRead ?? pricing.input) +
     (cacheWrites / 1_000_000) * (pricing.cacheWrite ?? pricing.input) +
     (outputTokens / 1_000_000) * pricing.output;
   return Number.isFinite(cost) && cost >= 0 ? cost : undefined;
-}
-
-/** Estimate a session cost when the user configured token pricing. */
-export function estimateCost(
-  config: Config,
-  inputTokens: number,
-  outputTokens: number,
-): number | undefined {
-  return estimateCostWithPricing(config.pricing, inputTokens, outputTokens);
 }
 
 /** True when the endpoint is OpenRouter, where `OPENROUTER_KEY` may supply the key. */
@@ -270,6 +556,35 @@ function readJson(file: string): Record<string, unknown> | undefined {
   }
 }
 
+function optionalNonNegative(value: unknown, label: string): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative number.`);
+  }
+  return value;
+}
+
+function optionalPositiveInteger(value: unknown, label: string): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) {
+    throw new Error(`${label} must be a number of at least 1.`);
+  }
+  return Math.floor(value);
+}
+
+function stringArray(value: unknown, label: string): string[] {
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || entry.trim() === "")) {
+    throw new Error(`${label} must be an array of non-empty strings.`);
+  }
+  return (value as string[]).map((entry) => entry.trim());
+}
+
+function optionalString(value: unknown, label: string): string | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (typeof value !== "string") throw new Error(`${label} must be a string.`);
+  return value;
+}
+
 function merge(base: Config, override: Record<string, unknown>): Config {
   const next: Config = { ...base };
   for (const [key, value] of Object.entries(override)) {
@@ -304,7 +619,8 @@ function merge(base: Config, override: Record<string, unknown>): Config {
     }
     if (key === "permissionRules") {
       if (!Array.isArray(value)) throw new Error("permissionRules must be an array.");
-      next.permissionRules = value.map((raw, index) => {
+      const rules: PermissionRule[] = [...base.permissionRules];
+      for (const [index, raw] of value.entries()) {
         if (!raw || typeof raw !== "object") {
           throw new Error(`permissionRules[${index}] must be an object.`);
         }
@@ -316,12 +632,13 @@ function merge(base: Config, override: Record<string, unknown>): Config {
         if (mode !== "allow" && mode !== "ask" && mode !== "deny") {
           throw new Error(`permissionRules[${index}].mode must be allow, ask, or deny.`);
         }
-        return {
+        rules.push({
           tool: item.tool,
           pattern: typeof item.pattern === "string" ? item.pattern : undefined,
           mode,
-        };
-      });
+        });
+      }
+      next.permissionRules = rules;
       continue;
     }
     if (key === "pricing") {
@@ -396,6 +713,426 @@ function merge(base: Config, override: Record<string, unknown>): Config {
       next.smallModel = value;
       continue;
     }
+    if (key === "fallback") {
+      if (value === null) {
+        next.fallback = { ...base.fallback, chain: [] };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("fallback must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const fallback = { ...base.fallback, chain: [...base.fallback.chain] };
+      if (item.chain !== undefined) fallback.chain = stringArray(item.chain, "fallback.chain");
+      if (item.escalateAfter !== undefined) {
+        fallback.escalateAfter =
+          optionalPositiveInteger(item.escalateAfter, "fallback.escalateAfter") ?? 2;
+      }
+      for (const field of [
+        "onProviderError",
+        "onToolFailure",
+        "onCheckFailure",
+        "onCriticBlock",
+        "sticky",
+      ] as const) {
+        if (item[field] !== undefined) {
+          if (typeof item[field] !== "boolean") {
+            throw new Error(`fallback.${field} must be true or false.`);
+          }
+          fallback[field] = item[field] as boolean;
+        }
+      }
+      if (item.maxEscalations !== undefined) {
+        fallback.maxEscalations =
+          optionalPositiveInteger(item.maxEscalations, "fallback.maxEscalations") ?? 3;
+      }
+      next.fallback = fallback;
+      continue;
+    }
+    if (key === "critic") {
+      if (value === null) {
+        next.critic = { ...base.critic, enabled: false, model: undefined, profile: undefined };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("critic must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const critic = { ...base.critic, on: [...base.critic.on] };
+      if (item.enabled !== undefined) {
+        if (typeof item.enabled !== "boolean") throw new Error("critic.enabled must be true or false.");
+        critic.enabled = item.enabled;
+      }
+      if (item.model !== undefined) critic.model = optionalString(item.model, "critic.model");
+      if (item.profile !== undefined) critic.profile = optionalString(item.profile, "critic.profile");
+      if (item.on !== undefined) {
+        const on = stringArray(item.on, "critic.on");
+        if (on.some((entry) => entry !== "plan" && entry !== "tests")) {
+          throw new Error('critic.on must contain only "plan" and "tests".');
+        }
+        critic.on = on as CriticCheckpoint[];
+      }
+      if (item.tests !== undefined) {
+        if (item.tests !== "failures" && item.tests !== "always") {
+          throw new Error('critic.tests must be "failures" or "always".');
+        }
+        critic.tests = item.tests;
+      }
+      if (item.blockSeverity !== undefined) {
+        if (item.blockSeverity !== "none" && item.blockSeverity !== "medium" && item.blockSeverity !== "high") {
+          throw new Error('critic.blockSeverity must be "none", "medium", or "high".');
+        }
+        critic.blockSeverity = item.blockSeverity;
+      }
+      if (item.maxRounds !== undefined) {
+        critic.maxRounds = optionalPositiveInteger(item.maxRounds, "critic.maxRounds") ?? 1;
+      }
+      if (item.timeoutMs !== undefined) {
+        critic.timeoutMs = optionalPositiveInteger(item.timeoutMs, "critic.timeoutMs") ?? 60_000;
+      }
+      if (item.allowSameFamily !== undefined) {
+        if (typeof item.allowSameFamily !== "boolean") {
+          throw new Error("critic.allowSameFamily must be true or false.");
+        }
+        critic.allowSameFamily = item.allowSameFamily;
+      }
+      next.critic = critic;
+      continue;
+    }
+    if (key === "toolRepair") {
+      if (value === null) {
+        next.toolRepair = { ...base.toolRepair, enabled: false };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("toolRepair must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const repair = { ...base.toolRepair };
+      for (const field of ["enabled", "parseTextCalls", "validateArguments"] as const) {
+        if (item[field] !== undefined) {
+          if (typeof item[field] !== "boolean") {
+            throw new Error(`toolRepair.${field} must be true or false.`);
+          }
+          repair[field] = item[field] as boolean;
+        }
+      }
+      if (item.nudgeRetries !== undefined) {
+        repair.nudgeRetries =
+          optionalNonNegative(item.nudgeRetries, "toolRepair.nudgeRetries") ?? 2;
+        repair.nudgeRetries = Math.floor(repair.nudgeRetries);
+      }
+      next.toolRepair = repair;
+      continue;
+    }
+    if (key === "budget") {
+      if (value === null) {
+        next.budget = { ...base.budget, sessionUsd: undefined, turnUsd: undefined, dailyUsd: undefined };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("budget must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const budget = { ...base.budget };
+      for (const field of ["sessionUsd", "turnUsd", "dailyUsd"] as const) {
+        if (item[field] !== undefined) {
+          budget[field] = optionalNonNegative(item[field], `budget.${field}`);
+        }
+      }
+      if (item.estimate !== undefined) {
+        if (item.estimate !== "max" && item.estimate !== "expected") {
+          throw new Error('budget.estimate must be "max" or "expected".');
+        }
+        budget.estimate = item.estimate;
+      }
+      if (item.expectedOutputTokens !== undefined) {
+        budget.expectedOutputTokens =
+          optionalPositiveInteger(item.expectedOutputTokens, "budget.expectedOutputTokens");
+      }
+      if (item.unknownPricing !== undefined) {
+        if (item.unknownPricing !== "block" && item.unknownPricing !== "warn" && item.unknownPricing !== "allow") {
+          throw new Error('budget.unknownPricing must be "block", "warn", or "allow".');
+        }
+        budget.unknownPricing = item.unknownPricing;
+      }
+      if (item.reserve !== undefined) {
+        if (typeof item.reserve !== "boolean") throw new Error("budget.reserve must be true or false.");
+        budget.reserve = item.reserve;
+      }
+      next.budget = budget;
+      continue;
+    }
+    if (key === "goal") {
+      if (value === null) {
+        next.goal = { ...base.goal, judgeModel: undefined, judgeProfile: undefined };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("goal must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const goal = { ...base.goal };
+      if (item.judgeModel !== undefined) {
+        goal.judgeModel = optionalString(item.judgeModel, "goal.judgeModel");
+      }
+      if (item.judgeProfile !== undefined) {
+        goal.judgeProfile = optionalString(item.judgeProfile, "goal.judgeProfile");
+      }
+      for (const field of ["maxIterations", "maxStall", "loopWindow", "judgeTimeoutMs"] as const) {
+        if (item[field] !== undefined) {
+          goal[field] = optionalPositiveInteger(item[field], `goal.${field}`) ?? goal[field];
+        }
+      }
+      if (item.allowSameFamily !== undefined) {
+        if (typeof item.allowSameFamily !== "boolean") {
+          throw new Error("goal.allowSameFamily must be true or false.");
+        }
+        goal.allowSameFamily = item.allowSameFamily;
+      }
+      next.goal = goal;
+      continue;
+    }
+    if (key === "packageCheck") {
+      if (value === null) {
+        next.packageCheck = { ...base.packageCheck, enabled: false };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("packageCheck must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const packageCheck = { ...base.packageCheck, registries: { ...base.packageCheck.registries } };
+      if (item.enabled !== undefined) {
+        if (typeof item.enabled !== "boolean") {
+          throw new Error("packageCheck.enabled must be true or false.");
+        }
+        packageCheck.enabled = item.enabled;
+      }
+      for (const field of ["installMode", "importMode"] as const) {
+        if (item[field] !== undefined) {
+          if (item[field] !== "block" && item[field] !== "warn") {
+            throw new Error(`packageCheck.${field} must be "block" or "warn".`);
+          }
+          packageCheck[field] = item[field] as "block" | "warn";
+        }
+      }
+      if (item.timeoutMs !== undefined) {
+        packageCheck.timeoutMs =
+          optionalPositiveInteger(item.timeoutMs, "packageCheck.timeoutMs") ?? 5_000;
+      }
+      if (item.cacheTtlMs !== undefined) {
+        packageCheck.cacheTtlMs =
+          optionalNonNegative(item.cacheTtlMs, "packageCheck.cacheTtlMs") ??
+          packageCheck.cacheTtlMs;
+      }
+      if (item.onNetworkError !== undefined) {
+        if (item.onNetworkError !== "block" && item.onNetworkError !== "warn") {
+          throw new Error('packageCheck.onNetworkError must be "block" or "warn".');
+        }
+        packageCheck.onNetworkError = item.onNetworkError;
+      }
+      if (item.registries !== undefined) {
+        if (!item.registries || typeof item.registries !== "object" || Array.isArray(item.registries)) {
+          throw new Error("packageCheck.registries must be an object of base URLs.");
+        }
+        const registries: Record<string, string> = {};
+        for (const [name, url] of Object.entries(item.registries as Record<string, unknown>)) {
+          if (typeof url !== "string" || url.trim() === "") {
+            throw new Error(`packageCheck.registries.${name} must be a non-empty string.`);
+          }
+          registries[name] = url.trim().replace(/\/+$/, "");
+        }
+        packageCheck.registries = registries;
+      }
+      next.packageCheck = packageCheck;
+      continue;
+    }
+    if (key === "autoApprove") {
+      if (value === null) {
+        next.autoApprove = { ...base.autoApprove };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("autoApprove must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const auto = { ...base.autoApprove };
+      if (item.model === null || item.model === "") auto.model = undefined;
+      else if (item.model !== undefined) {
+        if (typeof item.model !== "string") throw new Error("autoApprove.model must be a string.");
+        auto.model = item.model;
+      }
+      if (item.timeoutMs !== undefined) {
+        if (typeof item.timeoutMs !== "number" || !Number.isFinite(item.timeoutMs) || item.timeoutMs < 100) {
+          throw new Error("autoApprove.timeoutMs must be a number of at least 100.");
+        }
+        auto.timeoutMs = Math.floor(item.timeoutMs);
+      }
+      if (item.maxRisk !== undefined) {
+        if (item.maxRisk !== "low" && item.maxRisk !== "medium" && item.maxRisk !== "high") {
+          throw new Error('autoApprove.maxRisk must be "low", "medium", or "high".');
+        }
+        auto.maxRisk = item.maxRisk;
+      }
+      if (item.tools !== undefined) {
+        if (!Array.isArray(item.tools) || item.tools.some((tool) => typeof tool !== "string")) {
+          throw new Error("autoApprove.tools must be an array of tool names.");
+        }
+        auto.tools = (item.tools as string[]).map((tool) => tool.trim()).filter(Boolean);
+      }
+      next.autoApprove = auto;
+      continue;
+    }
+    if (key === "sandbox") {
+      if (value === null) {
+        next.sandbox = { ...base.sandbox };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("sandbox must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const sandbox = { ...base.sandbox, writablePaths: [...base.sandbox.writablePaths] };
+      if (item.mode !== undefined) {
+        if (item.mode !== "auto" && item.mode !== "required" && item.mode !== "off") {
+          throw new Error('sandbox.mode must be "auto", "required", or "off".');
+        }
+        sandbox.mode = item.mode;
+      }
+      if (item.network !== undefined) {
+        if (typeof item.network !== "boolean") throw new Error("sandbox.network must be true or false.");
+        sandbox.network = item.network;
+      }
+      if (item.writablePaths !== undefined) {
+        if (
+          !Array.isArray(item.writablePaths) ||
+          item.writablePaths.some((entry) => typeof entry !== "string" || entry.trim() === "")
+        ) {
+          throw new Error("sandbox.writablePaths must be an array of non-empty strings.");
+        }
+        sandbox.writablePaths = (item.writablePaths as string[]).map((entry) => entry.trim());
+      }
+      next.sandbox = sandbox;
+      continue;
+    }
+    if (key === "lsp") {
+      if (value === null) {
+        next.lsp = { ...base.lsp, servers: {} };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("lsp must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const lsp = { ...base.lsp, servers: { ...base.lsp.servers } };
+      if (item.enabled !== undefined) {
+        if (typeof item.enabled !== "boolean") throw new Error("lsp.enabled must be true or false.");
+        lsp.enabled = item.enabled;
+      }
+      if (item.timeoutMs !== undefined) {
+        if (typeof item.timeoutMs !== "number" || !Number.isFinite(item.timeoutMs) || item.timeoutMs < 100) {
+          throw new Error("lsp.timeoutMs must be a number of at least 100.");
+        }
+        lsp.timeoutMs = Math.floor(item.timeoutMs);
+      }
+      if (item.servers !== undefined) {
+        if (!item.servers || typeof item.servers !== "object" || Array.isArray(item.servers)) {
+          throw new Error("lsp.servers must be an object keyed by server name.");
+        }
+        for (const [name, raw] of Object.entries(item.servers as Record<string, unknown>)) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            throw new Error(`lsp.servers.${name} must be an object.`);
+          }
+          const server = raw as Record<string, unknown>;
+          if (typeof server.command !== "string" || server.command.trim() === "") {
+            throw new Error(`lsp.servers.${name}.command must be a non-empty string.`);
+          }
+          if (
+            server.args !== undefined &&
+            (!Array.isArray(server.args) || server.args.some((arg) => typeof arg !== "string"))
+          ) {
+            throw new Error(`lsp.servers.${name}.args must be an array of strings.`);
+          }
+          if (
+            server.extensions !== undefined &&
+            (!Array.isArray(server.extensions) ||
+              server.extensions.some((extension) => typeof extension !== "string"))
+          ) {
+            throw new Error(`lsp.servers.${name}.extensions must be an array of strings.`);
+          }
+          if (server.languageId !== undefined && typeof server.languageId !== "string") {
+            throw new Error(`lsp.servers.${name}.languageId must be a string.`);
+          }
+          lsp.servers[name] = {
+            command: server.command,
+            args: server.args as string[] | undefined,
+            extensions: (server.extensions as string[] | undefined)?.map((extension) =>
+              extension.startsWith(".") ? extension : `.${extension}`,
+            ),
+            languageId: server.languageId as string | undefined,
+          };
+        }
+      }
+      next.lsp = lsp;
+      continue;
+    }
+    if (key === "agents") {
+      if (value === null) {
+        next.agents = { ...base.agents, dirs: [] };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("agents must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const agents = { ...base.agents, dirs: [...base.agents.dirs] };
+      if (item.maxConcurrency !== undefined) {
+        if (
+          typeof item.maxConcurrency !== "number" ||
+          !Number.isFinite(item.maxConcurrency) ||
+          item.maxConcurrency < 1
+        ) {
+          throw new Error("agents.maxConcurrency must be at least 1.");
+        }
+        agents.maxConcurrency = Math.floor(item.maxConcurrency);
+      }
+      if (item.dirs !== undefined) {
+        if (
+          !Array.isArray(item.dirs) ||
+          item.dirs.some((dir) => typeof dir !== "string" || dir.trim() === "")
+        ) {
+          throw new Error("agents.dirs must be an array of non-empty strings.");
+        }
+        agents.dirs = (item.dirs as string[]).map((dir) => dir.trim());
+      }
+      next.agents = agents;
+      continue;
+    }
+    if (key === "worktree") {
+      if (value === null) {
+        next.worktree = { ...base.worktree };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("worktree must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      const worktree = { ...base.worktree };
+      if (item.dir === null || item.dir === "") worktree.dir = undefined;
+      else if (item.dir !== undefined) {
+        if (typeof item.dir !== "string") throw new Error("worktree.dir must be a string.");
+        worktree.dir = item.dir;
+      }
+      if (item.branchPrefix !== undefined) {
+        if (typeof item.branchPrefix !== "string") {
+          throw new Error("worktree.branchPrefix must be a string.");
+        }
+        worktree.branchPrefix = item.branchPrefix;
+      }
+      next.worktree = worktree;
+      continue;
+    }
     if (key === "skillsDirs") {
       if (!Array.isArray(value)) throw new Error("skillsDirs must be an array.");
       next.skillsDirs = value.map((raw, index) => {
@@ -466,6 +1203,8 @@ function merge(base: Config, override: Record<string, unknown>): Config {
           cwd: typeof item.cwd === "string" ? item.cwd : undefined,
           url: typeof item.url === "string" ? item.url : undefined,
           headers: record(item.headers, "headers"),
+          enabledTools: strings(item.enabledTools, "enabledTools"),
+          disabledTools: strings(item.disabledTools, "disabledTools"),
         };
       }
       next.mcpServers = servers;
@@ -545,6 +1284,54 @@ function merge(base: Config, override: Record<string, unknown>): Config {
       });
       continue;
     }
+    if (key === "profiles") {
+      if (value === null) {
+        next.profiles = {};
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("profiles must be an object keyed by profile name.");
+      }
+      const profiles: Record<string, ProfileConfig> = {};
+      for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error(`profiles.${name} must be an object.`);
+        }
+        const item = raw as Record<string, unknown>;
+        if (
+          item.provider !== undefined &&
+          item.provider !== "openai-chat" &&
+          item.provider !== "anthropic" &&
+          item.provider !== "openai-responses"
+        ) {
+          throw new Error(
+            `profiles.${name}.provider must be "openai-chat", "anthropic", or "openai-responses".`,
+          );
+        }
+        profiles[name] = {
+          baseUrl: typeof item.baseUrl === "string" ? item.baseUrl : undefined,
+          apiKey: typeof item.apiKey === "string" ? item.apiKey : undefined,
+          model: typeof item.model === "string" ? item.model : undefined,
+          provider: item.provider as ProviderKind | undefined,
+        };
+      }
+      next.profiles = profiles;
+      continue;
+    }
+    if (key === "profile") {
+      if (value === null || value === "") {
+        next.profile = undefined;
+        continue;
+      }
+      if (typeof value !== "string") throw new Error("profile must be a string.");
+      next.profile = value;
+      continue;
+    }
+    if (key === "bell") {
+      if (typeof value !== "boolean") throw new Error("bell must be true or false.");
+      next.bell = value;
+      continue;
+    }
     if (key === "websearch") {
       if (value === null) {
         next.websearch = undefined;
@@ -597,6 +1384,9 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): Config
   const project = readJson(projectConfigPath(cwd));
   if (project) config = merge(config, project);
 
+  const profile = lookup("JUSTCODE_PROFILE") ?? config.profile;
+  if (profile) applyProfile(config, profile);
+
   const model = lookup("JUSTCODE_MODEL");
   if (model) config.model = model;
   const baseUrl = lookup("JUSTCODE_BASE_URL");
@@ -612,6 +1402,9 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): Config
     config.yolo = true;
   }
   if (lookup("JUSTCODE_SHOW_REASONING") === "1") config.showReasoning = true;
+  if (lookup("JUSTCODE_BELL") === "1" || lookup("JUSTCODE_BELL") === "true") {
+    config.bell = true;
+  }
   const reasoningEffort = lookup("JUSTCODE_REASONING_EFFORT");
   if (reasoningEffort && reasoningEffort.trim().length > 0) {
     const effort = parseReasoningEffort(reasoningEffort);

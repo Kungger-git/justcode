@@ -12,6 +12,7 @@ import { diffLines } from "./diff.ts";
 import { diffKey, rememberDiff } from "./diff-cache.ts";
 import { isAbortError } from "./errors.ts";
 import { refreshGitInfo } from "./git.ts";
+import type { AskUserRequest } from "./tools/ask-user.ts";
 import { applyEdit } from "./tools/edit.ts";
 import { resolveWorkspacePath } from "./tools/paths.ts";
 
@@ -158,6 +159,8 @@ class RpcUI implements AgentUI {
   config: Config;
   private pending = new Map<string, (answer: PermissionAnswer) => void>();
   private permissionSeq = 0;
+  private pendingQuestions = new Map<string, (answer: string | string[]) => void>();
+  private questionSeq = 0;
 
   constructor(cwd: string, config: Config) {
     this.cwd = cwd;
@@ -263,6 +266,41 @@ class RpcUI implements AgentUI {
     });
   }
 
+  askUser(
+    request: AskUserRequest,
+    signal?: AbortSignal,
+  ): Promise<string | string[]> {
+    if (signal?.aborted) return Promise.resolve("");
+    const id = `ask_${++this.questionSeq}`;
+    return new Promise<string | string[]>((resolve) => {
+      let settled = false;
+      const finish = (answer: string | string[]) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        this.pendingQuestions.delete(id);
+        resolve(answer);
+      };
+      const onAbort = () => finish("");
+      this.pendingQuestions.set(id, finish);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      emit({
+        type: "question",
+        id,
+        question: request.question,
+        options: request.options,
+        multiple: request.multiple,
+      });
+    });
+  }
+
+  respondQuestion(id: string, answer: string | string[]): boolean {
+    const finish = this.pendingQuestions.get(id);
+    if (!finish) return false;
+    finish(answer);
+    return true;
+  }
+
   respond(id: string, answer: PermissionAnswer): boolean {
     const finish = this.pending.get(id);
     if (!finish) return false;
@@ -273,6 +311,8 @@ class RpcUI implements AgentUI {
   denyAll(): void {
     for (const finish of [...this.pending.values()]) finish("deny");
     this.pending.clear();
+    for (const finish of [...this.pendingQuestions.values()]) finish("");
+    this.pendingQuestions.clear();
   }
 }
 
@@ -367,6 +407,7 @@ emit({
   yolo: controller.config.yolo,
   reasoning: controller.config.showReasoning,
   reasoning_effort: controller.config.reasoningEffort ?? null,
+  bell: controller.config.bell,
   ...controller.gitFields(),
 });
 emit(historyEvent());
@@ -449,6 +490,15 @@ async function handleLine(line: string): Promise<void> {
         return;
       }
       ui.respond(id, answer);
+      break;
+    }
+    case "question": {
+      const id = String(message.id ?? "");
+      const raw = message.answer;
+      const answer = Array.isArray(raw)
+        ? raw.map((entry) => String(entry))
+        : String(raw ?? "");
+      ui.respondQuestion(id, answer);
       break;
     }
     case "cancel":

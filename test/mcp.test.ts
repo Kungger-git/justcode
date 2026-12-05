@@ -69,6 +69,14 @@ test("MCP manager starts a stdio server, lists tools, and calls one", async () =
     const output = await manager.call("fake", "echo", { text: "hello" });
     assert.equal(output, "echo:hello");
 
+    // Tools are invoked as tool.execute(...), so execute must not rely on `this`.
+    const execute = tools[0].execute;
+    const viaTool = await execute(
+      { text: "from tool" },
+      { cwd, config: (await import("../src/config.ts")).defaultConfig() },
+    );
+    assert.equal(viaTool, "echo:from tool");
+
     manager.activate(["mcp__fake__echo"]);
     assert.equal(manager.activeTools().length, 1);
     const matches = manager.search("echo");
@@ -76,5 +84,54 @@ test("MCP manager starts a stdio server, lists tools, and calls one", async () =
     assert.equal(matches[0].name, "mcp__fake__echo");
   } finally {
     manager.close();
+  }
+});
+
+test("MCP per-tool filters hide disabled tools while discovery still lists them", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-mcp-filter-"));
+  const script = path.join(cwd, "server.cjs");
+  writeFileSync(script, SERVER);
+
+  const disabled = new McpManager({
+    fake: {
+      transport: "stdio",
+      command: process.execPath,
+      args: [script],
+      disabledTools: ["echo"],
+    },
+  });
+  const allowed = new McpManager({
+    fake: {
+      transport: "stdio",
+      command: process.execPath,
+      args: [script],
+      enabledTools: ["echo"],
+    },
+  });
+  const blocked = new McpManager({
+    fake: {
+      transport: "stdio",
+      command: process.execPath,
+      args: [script],
+      enabledTools: ["other"],
+    },
+  });
+  try {
+    const states = await disabled.discover();
+    assert.equal(states[0].tools.length, 1);
+    assert.equal(disabled.allTools().length, 0);
+
+    await allowed.discover();
+    assert.deepEqual(
+      allowed.allTools().map((tool) => tool.name),
+      ["mcp__fake__echo"],
+    );
+
+    await blocked.discover();
+    assert.equal(blocked.allTools().length, 0);
+  } finally {
+    disabled.close();
+    allowed.close();
+    blocked.close();
   }
 });

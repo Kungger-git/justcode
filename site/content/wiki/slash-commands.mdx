@@ -17,11 +17,25 @@ Type `/` in the TUI to open the popup, or use the same names in the CLI.
 | `/sessions` | List saved sessions |
 | `/resume <id>` | Switch to a saved session |
 | `/plan` | Toggle read-only plan mode |
-| `/mode [name]` | Set `plan` or `build` |
+| `/auto` | Toggle auto-approval classification |
+| `/mode [name]` | Set `plan`, `build`, or `auto` |
+| `/agents` | List custom subagents |
+| `/worktree` | List, create, remove, or switch git worktrees |
+| `/review [staged\|base <ref>]` | Review changes in a temporary plan-mode turn |
 | `/commands` | List custom Markdown commands |
-| `/cost` | Token totals and estimated context |
+| `/cost` | Token totals, estimated context, and budget |
+| `/budget [session\|turn\|daily] [usd\|off]` | Show or set hard spend caps |
+| `/fallback [model...\|off]` | Show or set the model fallback chain |
+| `/critic [model\|off]` | Show or set the independent critic |
+| `/goal [objective\|stop\|model <id>]` | Start, inspect, or stop an autonomous judged goal |
+| `/context` | Break down context tokens by system, messages, and tool schemas |
+| `/btw <question>` | Ask a side question without adding it to history |
+| `/rename <title>` | Rename the current session |
+| `/delete [id]` | Delete a session |
+| `/export [path]` | Export a session to Markdown |
 | `/init` | Generate a `JUSTCODE.md` for this repository |
 | `/tools` | List tools and their permission modes |
+| `/mcp` | List MCP servers, tools, and disabled markers |
 | `/connection` | Show and re-check the endpoint |
 | `/verbose` | Toggle full tool output |
 | `/reasoning` | Toggle the reasoning stream |
@@ -33,7 +47,23 @@ Type `/` in the TUI to open the popup, or use the same names in the CLI.
 
 - `/model` without an id opens the model picker in the TUI.
 - `/init` writes a project instruction file that is read automatically on later turns.
+- `/btw` sends the question with the current conversation as context but never appends the
+  question or answer to the session.
+- `/delete` asks before removing the current session; pass an id to remove another one.
+- `/export` writes `justcode-<session>.md` in the workspace unless a path is given.
+- `/mcp enable` and `/mcp disable` update the running session's per-tool filters.
+- `/worktree new <name>` creates a worktree on a `justcode/<name>` branch; `remove`
+  refuses to discard uncommitted work unless you pass `--force`.
+- `/review` collects staged or unstaged changes, skips lock files and build output, and
+  restores the previous permission mode after the review turn.
 - `/think` accepts `none`, `minimal`, `low`, `medium`, `high`, and `max`; `off` aliases `none`, and
   `auto`/`default` resets to the model default.
+- `/budget` without arguments shows spend and remaining caps. Set one with
+  `/budget session 5`, `/budget turn 0.50`, or `/budget daily 20`; use `off` to clear it.
+- `/fallback` sets an ordered chain after the active model. `/fallback off` disables it.
+- `/critic` requires a model from a different family than the active model by default.
+- `/goal model <id>` sets the judge, then `/goal <objective>` starts the loop. The judge
+  stops the run when the objective is complete, when progress stalls, or when the same
+  blocker repeats.
 
 Custom Markdown commands appear alongside these; see [Custom commands](/wiki/custom-commands/).

@@ -12,6 +12,7 @@ import {
 } from "./http.ts";
 import { endpoint } from "./types.ts";
 import type { AdapterOptions, AdapterRequest, ProviderAdapter } from "./types.ts";
+import { fetchWithProxy } from "../proxy.ts";
 
 interface WireMessage {
   role: string;
@@ -162,7 +163,7 @@ export class OpenAIChatAdapter implements ProviderAdapter {
     try {
       let response: Response;
       try {
-        response = await fetch(endpoint(this.options.baseUrl, "chat/completions"), {
+        response = await fetchWithProxy(endpoint(this.options.baseUrl, "chat/completions"), {
           method: "POST",
           headers: this.headers(),
           body: JSON.stringify(this.body(request, true)),
@@ -342,7 +343,7 @@ export class OpenAIChatAdapter implements ProviderAdapter {
 
     let response: Response;
     try {
-      response = await fetch(endpoint(this.options.baseUrl, "chat/completions"), {
+      response = await fetchWithProxy(endpoint(this.options.baseUrl, "chat/completions"), {
         method: "POST",
         headers: { ...this.headers(), Accept: "application/json" },
         body: JSON.stringify(body),
@@ -375,7 +376,7 @@ export class OpenAIChatAdapter implements ProviderAdapter {
     if (key) headers.Authorization = `Bearer ${key}`;
     let response: Response;
     try {
-      response = await fetch(endpoint(this.options.baseUrl, "models"), {
+      response = await fetchWithProxy(endpoint(this.options.baseUrl, "models"), {
         headers,
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])

@@ -97,3 +97,59 @@ test("apply_patch permission targets every file in the patch", () => {
   assert.equal(target?.value, "a.txt,b.txt");
   assert.deepEqual(target?.segments, ["a.txt", "b.txt"]);
 });
+
+test("secret-looking paths are denied even with yolo enabled", () => {
+  const config = defaultConfig();
+  config.yolo = true;
+  const permissions = new PermissionManager(config, false);
+  for (const file of [
+    ".env",
+    ".env.local",
+    "config/.env.production",
+    "certs/server.pem",
+    ".ssh/id_rsa",
+    "/home/dev/.ssh/id_ed25519",
+    "keys/id_ed25519",
+    ".ssh\\id_rsa",
+    "C:\\Users\\dev\\.ssh\\id_ed25519",
+  ]) {
+    assert.equal(permissions.decide("read", true, true, { path: file }), "deny", file);
+    assert.equal(permissions.decide("write", false, false, { path: file }), "deny", file);
+  }
+  assert.equal(permissions.decide("read", true, true, { path: "src/env.ts" }), "allow");
+  assert.equal(permissions.decide("read", true, true, { path: "README.md" }), "allow");
+});
+
+test("a user deny cannot be overridden by an allow rule", () => {
+  const config = defaultConfig();
+  config.permissionRules = [
+    ...config.permissionRules,
+    { tool: "bash", pattern: "cat .env", mode: "allow" },
+    { tool: "read", pattern: ".env", mode: "allow" },
+  ];
+  const permissions = new PermissionManager(config, false);
+  assert.equal(permissions.decide("read", true, true, { path: ".env" }), "deny");
+});
+
+test("ask_user is allowed in plan mode", () => {
+  const permissions = new PermissionManager(defaultConfig(), true);
+  assert.equal(
+    permissions.decide("ask_user", true, true, { question: "pick", options: ["a", "b"] }),
+    "allow",
+  );
+});
+
+test("a patch touching any secret file is denied", () => {
+  const permissions = new PermissionManager(defaultConfig(), false);
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: src/safe.ts",
+    "-old",
+    "+new",
+    "*** Update File: .env",
+    "-OLD=1",
+    "+OLD=2",
+    "*** End Patch",
+  ].join("\n");
+  assert.equal(permissions.decide("apply_patch", false, false, { patch }), "deny");
+});

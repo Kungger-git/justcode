@@ -8,7 +8,8 @@ order: 2
 ## Tests
 
 ```bash
-npm test                 # Node tests; mock SSE server, no real calls
+npm install              # TypeScript is only needed to type-check the tests
+npm test                 # Node tests + tsc --noEmit; mock SSE server, no real calls
 cargo test --workspace   # Rust tests
 ```
 

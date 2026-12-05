@@ -202,6 +202,20 @@ fn sessions_picker_supports_forking() {
 }
 
 #[test]
+fn resume_with_an_id_loads_that_session_instead_of_opening_the_picker() {
+    let mut app = app();
+    let action = app.run_slash("/resume ses_42");
+    match action {
+        Action::Command { name, args, .. } => {
+            assert_eq!(name, "session.load");
+            assert_eq!(args["id"], "ses_42");
+        }
+        other => panic!("expected a session load command, got {other:?}"),
+    }
+    assert!(app.modal.is_none());
+}
+
+#[test]
 fn slash_popup_filters_as_you_type() {
     let mut app = app();
     app.composer.insert_str("/mo");
@@ -258,7 +272,7 @@ fn default_mode_is_plan() {
 }
 
 #[test]
-fn shift_tab_toggles_plan_and_build() {
+fn shift_tab_cycles_plan_build_and_auto() {
     let mut app = app();
     let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
     let Action::Command { name, args, .. } = action else {
@@ -267,6 +281,13 @@ fn shift_tab_toggles_plan_and_build() {
     assert_eq!(name, "mode.set");
     assert_eq!(args["mode"], "build");
     assert_eq!(app.mode, Mode::Build);
+
+    let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    let Action::Command { args, .. } = action else {
+        panic!("expected a mode command");
+    };
+    assert_eq!(args["mode"], "auto");
+    assert_eq!(app.mode, Mode::Auto);
 
     let action = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
     let Action::Command { args, .. } = action else {
@@ -283,6 +304,39 @@ fn mode_command_rejects_accept_edits() {
     let action = app.handle_key(key(KeyCode::Enter));
     assert!(matches!(action, Action::None));
     assert_eq!(app.mode, Mode::Plan);
+}
+
+#[test]
+fn review_and_worktree_commands_parse_their_arguments() {
+    let mut app = app();
+    app.set_composer_text("/review base main");
+    match app.handle_key(key(KeyCode::Enter)) {
+        Action::Command { name, args, .. } => {
+            assert_eq!(name, "review.start");
+            assert_eq!(args["staged"], false);
+            assert_eq!(args["base"], "main");
+        }
+        other => panic!("expected a review command, got {other:?}"),
+    }
+
+    app.set_composer_text("/review staged");
+    match app.handle_key(key(KeyCode::Enter)) {
+        Action::Command { args, .. } => {
+            assert_eq!(args["staged"], true);
+            assert_eq!(args["base"], "");
+        }
+        other => panic!("expected a review command, got {other:?}"),
+    }
+
+    app.set_composer_text("/worktree new feature main");
+    match app.handle_key(key(KeyCode::Enter)) {
+        Action::Command { name, args, .. } => {
+            assert_eq!(name, "worktree.new");
+            assert_eq!(args["name"], "feature");
+            assert_eq!(args["base"], "main");
+        }
+        other => panic!("expected a worktree command, got {other:?}"),
+    }
 }
 
 #[test]
@@ -691,4 +745,115 @@ fn notifications_use_the_osc_9_escape() {
         osc_notification("justcode", "turn finished"),
         "\u{1b}]9;justcode: turn finished\u{7}"
     );
+}
+
+#[test]
+fn a_question_modal_returns_the_selected_options() {
+    let mut app = app();
+    let event: Event = serde_json::from_str(
+        r#"{"type":"question","id":"ask_1","question":"Which database?","options":[{"label":"SQLite","value":"sqlite"},{"label":"Postgres","description":"server"}],"multiple":true}"#,
+    )
+    .unwrap();
+    app.on_event(event);
+    assert!(matches!(app.modal, Some(Modal::Question(_))));
+    app.handle_key(key(KeyCode::Char(' ')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Char(' ')));
+    let action = app.handle_key(key(KeyCode::Enter));
+    match action {
+        Action::Question { id, answer } => {
+            assert_eq!(id, "ask_1");
+            assert_eq!(answer, vec!["sqlite".to_string(), "Postgres".to_string()]);
+        }
+        other => panic!("expected a question answer, got {other:?}"),
+    }
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn the_bell_flag_is_updated_from_state_events() {
+    let mut app = app();
+    assert!(!app.bell);
+    let event: Event = serde_json::from_str(
+        r#"{"type":"state","session":{"id":"ses_1","title":"test"},"model":"test-model","endpoint":"https://example.com/v1","plan":false,"yolo":false,"reasoning":false,"reasoning_effort":null,"bell":true,"git_branch":null,"git_dirty":false}"#,
+    )
+    .unwrap();
+    app.on_event(event);
+    assert!(app.bell);
+}
+
+#[test]
+fn deleting_a_session_requires_confirmation() {
+    let mut app = app();
+    app.session.title = "meeting notes".to_string();
+    let action = app.run_slash("/delete");
+    assert!(matches!(action, Action::None));
+    match &app.modal {
+        Some(Modal::Confirm(confirm)) => {
+            assert!(confirm.prompt.contains("meeting notes"));
+            assert_eq!(confirm.command, "session.delete");
+        }
+        other => panic!("expected a confirmation, got {other:?}"),
+    }
+    let action = app.handle_key(key(KeyCode::Char('y')));
+    match action {
+        Action::Command { name, .. } => assert_eq!(name, "session.delete"),
+        other => panic!("expected a delete request, got {other:?}"),
+    }
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn budget_slash_command_sets_and_reads_caps() {
+    let mut app = app();
+    match app.run_slash("/budget session 5") {
+        Action::Command { name, args, .. } => {
+            assert_eq!(name, "budget.set");
+            assert_eq!(args["sessionUsd"], 5.0);
+        }
+        other => panic!("expected budget.set, got {other:?}"),
+    }
+    match app.run_slash("/budget") {
+        Action::Command { name, .. } => assert_eq!(name, "budget.get"),
+        other => panic!("expected budget.get, got {other:?}"),
+    }
+}
+
+#[test]
+fn fallback_critic_and_goal_slash_commands_are_wired() {
+    let mut app = app();
+    match app.run_slash("/fallback off") {
+        Action::Command { name, args, .. } => {
+            assert_eq!(name, "fallback.set");
+            assert_eq!(args["chain"], json!([]));
+        }
+        other => panic!("expected fallback.set, got {other:?}"),
+    }
+    match app.run_slash("/critic anthropic/claude-sonnet-4") {
+        Action::Command { name, args, .. } => {
+            assert_eq!(name, "critic.set");
+            assert_eq!(args["model"], "anthropic/claude-sonnet-4");
+            assert_eq!(args["enabled"], true);
+        }
+        other => panic!("expected critic.set, got {other:?}"),
+    }
+    match app.run_slash("/goal stop") {
+        Action::Command { name, .. } => assert_eq!(name, "goal.stop"),
+        other => panic!("expected goal.stop, got {other:?}"),
+    }
+    match app.run_slash("/goal finish the tests") {
+        Action::Command { name, args, .. } => {
+            assert_eq!(name, "goal.start");
+            assert_eq!(args["objective"], "finish the tests");
+        }
+        other => panic!("expected goal.start, got {other:?}"),
+    }
+}
+
+#[test]
+fn new_slash_commands_appear_in_the_popup() {
+    let mut app = app();
+    app.composer.insert_str("/go");
+    let matches = app.slash_matches();
+    assert!(matches.iter().any(|item| item.name == "/goal"));
 }

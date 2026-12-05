@@ -10,6 +10,8 @@ pub use picker::{Picker, PickerItem, PickerKind, PickerOutcome};
 #[derive(Debug, Clone)]
 pub enum Modal {
     Permission(Permission),
+    Question(AskQuestion),
+    Confirm(Confirm),
     Picker(Picker),
     Help,
     History,
@@ -104,6 +106,77 @@ impl App {
                     };
                 }
                 Action::None
+            }
+            Some(Modal::Question(mut question)) => {
+                let count = question.options.len();
+                let mut answer: Option<Vec<String>> = None;
+                match key.code {
+                    KeyCode::Esc => answer = Some(Vec::new()),
+                    KeyCode::Up => {
+                        if count > 0 {
+                            question.selected = (question.selected + count - 1) % count;
+                        }
+                    }
+                    KeyCode::Down => {
+                        if count > 0 {
+                            question.selected = (question.selected + 1) % count;
+                        }
+                    }
+                    KeyCode::Char(' ') if question.multiple => {
+                        if let Some(checked) = question.checked.get_mut(question.selected) {
+                            *checked = !*checked;
+                        }
+                    }
+                    KeyCode::Char(character) if character.is_ascii_digit() => {
+                        let index = character.to_digit(10).unwrap_or(0) as usize;
+                        if index > 0 && index <= count {
+                            question.selected = index - 1;
+                            if question.multiple {
+                                if let Some(checked) = question.checked.get_mut(index - 1) {
+                                    *checked = !*checked;
+                                }
+                            } else {
+                                answer = Some(question.answer());
+                            }
+                        }
+                    }
+                    KeyCode::Enter => answer = Some(question.answer()),
+                    _ => {}
+                }
+                if let Some(answer) = answer {
+                    self.pending_question = None;
+                    self.modal = None;
+                    if self.busy {
+                        self.status = "thinking…".to_string();
+                    } else {
+                        self.status.clear();
+                    }
+                    return Action::Question {
+                        id: question.id,
+                        answer,
+                    };
+                }
+                self.modal = Some(Modal::Question(question));
+                Action::None
+            }
+            Some(Modal::Confirm(confirm)) => {
+                let confirmed = matches!(
+                    key.code,
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter
+                );
+                let cancelled = matches!(
+                    key.code,
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc
+                );
+                if confirmed {
+                    self.modal = None;
+                    self.new_request(confirm.kind, &confirm.command, confirm.args)
+                } else if cancelled {
+                    self.modal = None;
+                    Action::None
+                } else {
+                    Action::None
+                }
             }
             Some(Modal::Picker(mut picker)) => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -242,6 +315,7 @@ impl App {
         self.tools.clear();
         self.focused_tool = None;
         self.scroll = 0;
+        self.transcript_generation = self.transcript_generation.wrapping_add(1);
         self.invalidate();
     }
 

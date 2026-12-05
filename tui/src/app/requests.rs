@@ -59,9 +59,11 @@ impl App {
                 api_key,
                 session,
                 plan,
+                mode,
                 yolo,
                 reasoning,
                 reasoning_effort,
+                bell,
                 git_branch,
                 git_dirty,
                 ..
@@ -70,10 +72,14 @@ impl App {
                 self.endpoint = endpoint;
                 self.model = model;
                 self.api_key = api_key;
-                self.mode = if plan { Mode::Plan } else { Mode::Build };
+                self.mode = mode
+                    .as_deref()
+                    .and_then(Mode::from_name)
+                    .unwrap_or(if plan { Mode::Plan } else { Mode::Build });
                 self.yolo = yolo;
                 self.reasoning = reasoning;
                 self.reasoning_effort = reasoning_effort;
+                self.bell = bell;
                 self.git_branch = git_branch;
                 self.git_dirty = git_dirty;
                 if !session.id.is_empty() {
@@ -114,6 +120,26 @@ impl App {
                 self.modal = Some(Modal::Permission(permission));
                 self.status = "waiting for approval…".to_string();
                 self.notify_background("Approval needed");
+            }
+            Event::Question {
+                id,
+                question,
+                options,
+                multiple,
+            } => {
+                let checked = vec![false; options.len()];
+                let ask = AskQuestion {
+                    id,
+                    question,
+                    options,
+                    multiple,
+                    selected: 0,
+                    checked,
+                };
+                self.pending_question = Some(ask.clone());
+                self.modal = Some(Modal::Question(ask));
+                self.status = "waiting for an answer…".to_string();
+                self.notify_background("Question needs an answer");
             }
             Event::Usage {
                 input_tokens,
@@ -202,9 +228,11 @@ impl App {
                 endpoint,
                 api_key,
                 plan,
+                mode,
                 yolo,
                 reasoning,
                 reasoning_effort,
+                bell,
                 git_branch,
                 git_dirty,
             } => {
@@ -212,10 +240,14 @@ impl App {
                 self.model = model;
                 self.endpoint = endpoint;
                 self.api_key = api_key;
-                self.mode = if plan { Mode::Plan } else { Mode::Build };
+                self.mode = mode
+                    .as_deref()
+                    .and_then(Mode::from_name)
+                    .unwrap_or(if plan { Mode::Plan } else { Mode::Build });
                 self.yolo = yolo;
                 self.reasoning = reasoning;
                 self.reasoning_effort = reasoning_effort;
+                self.bell = bell;
                 self.git_branch = git_branch;
                 self.git_dirty = git_dirty;
                 self.invalidate();
@@ -347,6 +379,78 @@ impl App {
                     );
                 }
             }
+            RequestKind::Context => {
+                if ok {
+                    self.notice(NoticeKind::Info, format_context(value.as_ref()));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!(
+                            "Could not read the context breakdown: {}",
+                            error.unwrap_or_default()
+                        ),
+                    );
+                }
+            }
+            RequestKind::Budget => {
+                if ok {
+                    self.notice(NoticeKind::Info, format_budget(value.as_ref()));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!("Budget command failed: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
+            RequestKind::Fallback => {
+                if ok {
+                    self.notice(NoticeKind::Info, format_fallback(value.as_ref()));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!("Fallback command failed: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
+            RequestKind::Critic => {
+                if ok {
+                    self.notice(NoticeKind::Info, format_critic(value.as_ref()));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!("Critic command failed: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
+            RequestKind::Goal => {
+                if ok {
+                    self.notice(NoticeKind::Info, format_goal(value.as_ref()));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!("Goal command failed: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
+            RequestKind::Btw => {
+                self.status.clear();
+                if ok {
+                    let answer = value
+                        .as_ref()
+                        .and_then(|value| value.get("answer"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("(no answer)");
+                    self.notice(
+                        NoticeKind::Info,
+                        format!("Side answer (not saved):\n{answer}"),
+                    );
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!("Side question failed: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
             RequestKind::Audit => {
                 if ok {
                     self.notice(NoticeKind::Info, format_audit(value.as_ref()));
@@ -421,6 +525,26 @@ impl App {
                     );
                 }
             }
+            RequestKind::Agents => {
+                if ok {
+                    self.notice(NoticeKind::Info, format_agents(value.as_ref()));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!("Could not list agents: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
+            RequestKind::Worktrees => {
+                if ok {
+                    self.notice(NoticeKind::Info, format_worktrees(value.as_ref()));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!("Could not list worktrees: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
             RequestKind::Jobs => {
                 if ok {
                     self.notice(NoticeKind::Info, format_jobs(value.as_ref()));
@@ -441,6 +565,93 @@ impl App {
                     self.notice(
                         NoticeKind::Error,
                         format!("Could not list MCP servers: {}", error.unwrap_or_default()),
+                    );
+                }
+            }
+            RequestKind::McpToggle => {
+                if ok {
+                    let server = value
+                        .as_ref()
+                        .and_then(|value| value.get("server"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    let tool = value
+                        .as_ref()
+                        .and_then(|value| value.get("tool"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    let enabled = value
+                        .as_ref()
+                        .and_then(|value| value.get("enabled"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    self.notice(
+                        NoticeKind::Info,
+                        format!(
+                            "MCP tool {tool} on {server} {}.",
+                            if enabled { "enabled" } else { "disabled" }
+                        ),
+                    );
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!(
+                            "Could not change the MCP tool: {}",
+                            error.unwrap_or_default()
+                        ),
+                    );
+                }
+            }
+            RequestKind::Rename => {
+                if ok {
+                    let title = value
+                        .as_ref()
+                        .and_then(|value| value.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("(untitled)");
+                    self.session.title = title.to_string();
+                    self.notice(
+                        NoticeKind::Success,
+                        format!("Renamed session to \"{title}\"."),
+                    );
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!(
+                            "Could not rename the session: {}",
+                            error.unwrap_or_default()
+                        ),
+                    );
+                }
+            }
+            RequestKind::Delete => {
+                if ok {
+                    self.notice(NoticeKind::Success, "Session deleted.");
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!(
+                            "Could not delete the session: {}",
+                            error.unwrap_or_default()
+                        ),
+                    );
+                }
+            }
+            RequestKind::Export => {
+                if ok {
+                    let path = value
+                        .as_ref()
+                        .and_then(|value| value.get("path"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("(unknown path)");
+                    self.notice(NoticeKind::Success, format!("Exported session to {path}."));
+                } else {
+                    self.notice(
+                        NoticeKind::Error,
+                        format!(
+                            "Could not export the session: {}",
+                            error.unwrap_or_default()
+                        ),
                     );
                 }
             }
@@ -598,6 +809,26 @@ fn format_cost(value: Option<&Value>) -> String {
         messages,
         cost_text
     );
+    if let Some(budget) = value.get("budget") {
+        let spent = budget
+            .get("spent_usd")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let reserved = budget
+            .get("reserved_usd")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let cap = match budget.get("session_cap_usd") {
+            Some(Value::Number(number)) => number
+                .as_f64()
+                .map(|value| format!(" / ${value:.4} cap"))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        text.push_str(&format!(
+            "\nbudget: ${spent:.4} session{cap} · ${reserved:.4} reserved"
+        ));
+    }
     let turns = value
         .get("turns")
         .and_then(Value::as_array)
@@ -625,6 +856,170 @@ fn format_cost(value: Option<&Value>) -> String {
         }
     }
     text
+}
+
+fn format_context(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "No context information.".to_string();
+    };
+    let get = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let window = get("context_window");
+    let total = get("total");
+    let percent = if window > 0 {
+        (total as f64 / window as f64) * 100.0
+    } else {
+        0.0
+    };
+    let role = |name: &str| {
+        value
+            .get("by_role")
+            .and_then(|roles| roles.get(name))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let mut text = format!(
+        "context: {total} / {window} tokens ({percent:.1}%)\n  system prompt: {}\n  messages: {}\n  tool schemas: {}\n  reported prompt: {}\n  compact threshold: {}\n  remaining: {}",
+        get("system"),
+        get("messages"),
+        get("tools"),
+        get("reported"),
+        get("threshold"),
+        get("remaining"),
+    );
+    text.push_str(&format!(
+        "\n  by role: user {}, assistant {}, tool {}",
+        role("user"),
+        role("assistant"),
+        role("tool")
+    ));
+    text
+}
+
+fn money(value: Option<&Value>) -> String {
+    match value.and_then(Value::as_f64) {
+        Some(amount) => format!("${amount:.4}"),
+        None => "none".to_string(),
+    }
+}
+
+fn cap(value: Option<&Value>, key: &str) -> String {
+    match value.and_then(|value| value.get(key)) {
+        Some(Value::Number(_)) => money(value.and_then(|value| value.get(key))),
+        _ => "none".to_string(),
+    }
+}
+
+fn format_budget(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "No budget information.".to_string();
+    };
+    let field = |key: &str| money(value.get(key));
+    format!(
+        "session: {} spent / {} cap\n  turn:    {} spent / {} cap\n  daily:   {} spent / {} cap\n  reserved: {}\nSet a cap with /budget session 5, /budget turn 0.50, or /budget daily 20. Use off to clear.",
+        field("spent_usd"),
+        cap(Some(value), "session_cap_usd"),
+        field("turn_spent_usd"),
+        cap(Some(value), "turn_cap_usd"),
+        field("daily_spent_usd"),
+        cap(Some(value), "daily_cap_usd"),
+        field("reserved_usd"),
+    )
+}
+
+fn format_fallback(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "No fallback information.".to_string();
+    };
+    let model = value
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let chain: Vec<&str> = value
+        .get("chain")
+        .and_then(Value::as_array)
+        .map(|entries| entries.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if chain.is_empty() {
+        format!(
+            "{model} (fallback disabled)\nSet with /fallback <model> [model...] or disable with /fallback off."
+        )
+    } else {
+        format!(
+            "{model} → {}\nSet with /fallback <model> [model...] or disable with /fallback off.",
+            chain.join(" → ")
+        )
+    }
+}
+
+fn format_critic(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "No critic information.".to_string();
+    };
+    let enabled = value
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let model = value.get("model").and_then(Value::as_str);
+    let checkpoints: Vec<&str> = value
+        .get("on")
+        .and_then(Value::as_array)
+        .map(|entries| entries.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match (enabled, model) {
+        (true, Some(model)) => format!(
+            "{model}  checkpoints: {}\nUse a model from a different family. Set with /critic <model> or /critic off.",
+            checkpoints.join(", ")
+        ),
+        _ => "disabled\nUse a model from a different family. Set with /critic <model> or /critic off."
+            .to_string(),
+    }
+}
+
+fn format_goal(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "No goal yet. Start one with /goal <objective>.\nSet a judge model first with /goal model <id>."
+            .to_string();
+    };
+    if value.is_null() {
+        return "No goal yet. Start one with /goal <objective>.\nSet a judge model first with /goal model <id>."
+            .to_string();
+    }
+    if value.get("status").is_none() {
+        let judge = value
+            .get("judgeModel")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        return format!("Goal judge set to {judge}.");
+    }
+    let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or("");
+    let number = |key: &str| value.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let integer = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let mut result = format!(
+        "{}  iteration {}/{}  best {:.2}\n  {}\n",
+        text("status"),
+        integer("iteration"),
+        integer("maxIterations"),
+        number("bestScore"),
+        text("objective")
+    );
+    if let Some(judge) = value.get("lastJudge") {
+        let score = judge.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+        let blocker = judge
+            .get("blockers")
+            .and_then(Value::as_array)
+            .and_then(|blockers| blockers.first())
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        result.push_str(&format!("  last judge: {score:.2}"));
+        if !blocker.is_empty() {
+            result.push_str(&format!(" · {blocker}"));
+        }
+        result.push('\n');
+    }
+    if !text("error").is_empty() {
+        result.push_str(&format!("  {}\n", text("error")));
+    }
+    result.trim_end().to_string()
 }
 
 fn format_audit(value: Option<&Value>) -> String {
@@ -737,6 +1132,59 @@ fn format_tools(value: Option<Value>) -> String {
     lines.join("\n")
 }
 
+fn format_worktrees(value: Option<&Value>) -> String {
+    let Some(Value::Array(items)) = value else {
+        return "No worktrees (or not a git repository).".to_string();
+    };
+    if items.is_empty() {
+        return "No worktrees (or not a git repository).".to_string();
+    }
+    let mut lines = vec![format!("{} worktrees:", items.len())];
+    for item in items {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
+        let path = item.get("path").and_then(Value::as_str).unwrap_or("");
+        let branch = item.get("branch").and_then(Value::as_str).unwrap_or("");
+        let marker = if item
+            .get("current")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            ">"
+        } else if item.get("main").and_then(Value::as_bool).unwrap_or(false) {
+            "*"
+        } else {
+            " "
+        };
+        lines.push(format!("  {marker} {name:<18} {branch:<22} {path}"));
+    }
+    lines.join("\n")
+}
+
+fn format_agents(value: Option<&Value>) -> String {
+    let Some(Value::Array(items)) = value else {
+        return "No custom agents configured.".to_string();
+    };
+    if items.is_empty() {
+        return "No custom agents configured. Add Markdown files under ~/.config/justcode/agents/ or ./.justcode/agents/.".to_string();
+    }
+    let mut lines = vec![format!("{} custom agents:", items.len())];
+    for item in items {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let model = item
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("default model");
+        let concurrency = item.get("concurrency").and_then(Value::as_u64).unwrap_or(1);
+        lines.push(format!("  {name:<20} {description}"));
+        lines.push(format!("  {:<20} {model} · max {concurrency}", ""));
+    }
+    lines.join("\n")
+}
+
 fn format_skills(value: Option<&Value>) -> String {
     let Some(Value::Array(items)) = value else {
         return "No skills installed.".to_string();
@@ -815,7 +1263,9 @@ fn format_mcp(value: Option<&Value>) -> String {
                 .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            lines.push(format!("    {tool_name}  {description}"));
+            let enabled = tool.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let marker = if enabled { "" } else { " [disabled]" };
+            lines.push(format!("    {tool_name}{marker}  {description}"));
         }
     }
     lines.join("\n")

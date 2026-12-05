@@ -26,12 +26,15 @@ pub struct BackendOptions {
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub api_key: Option<String>,
+    pub profile: Option<String>,
     pub yolo: bool,
     pub plan: bool,
+    pub auto: bool,
     pub reasoning: bool,
     pub reasoning_effort: Option<String>,
     pub resume: Option<String>,
     pub continue_session: bool,
+    pub worktree: Option<String>,
 }
 
 impl BackendOptions {
@@ -136,11 +139,16 @@ impl Backend {
         if let Some(api_key) = options.api_key.as_deref() {
             command.arg("--api-key").arg(api_key);
         }
+        if let Some(profile) = options.profile.as_deref() {
+            command.arg("--profile").arg(profile);
+        }
         if options.yolo {
             command.arg("--yolo");
         }
         if options.plan {
             command.arg("--plan");
+        } else if options.auto {
+            command.arg("--auto");
         } else {
             command.arg("--build");
         }
@@ -154,6 +162,9 @@ impl Backend {
             command.arg("--resume").arg(resume);
         } else if options.continue_session {
             command.arg("--continue");
+        }
+        if let Some(worktree) = options.worktree.as_deref() {
+            command.arg("--worktree").arg(worktree);
         }
 
         let mut child = command
@@ -267,6 +278,11 @@ impl Backend {
 
     pub async fn permission(&mut self, id: &str, answer: &str) -> Result<()> {
         self.send(json!({ "type": "permission", "id": id, "answer": answer }))
+            .await
+    }
+
+    pub async fn question(&mut self, id: &str, answer: &[String]) -> Result<()> {
+        self.send(json!({ "type": "question", "id": id, "answer": answer }))
             .await
     }
 

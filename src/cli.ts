@@ -28,6 +28,7 @@ import {
 } from "./render.ts";
 import { Session } from "./session.ts";
 import type { TurnUsage } from "./session.ts";
+import type { AskUserRequest } from "./tools/ask-user.ts";
 
 try {
   enableCompileCache?.();
@@ -50,9 +51,13 @@ ${style.bold("Options")}
   -m, --model <id>      model id (default: ${DEFAULT_MODEL})
       --base-url <url>  OpenAI-compatible endpoint (default: OpenRouter)
       --api-key <key>   bearer token; otherwise OPENROUTER_KEY from ~/.env is used
+  -P, --profile <name>  named endpoint/key/model profile from the config
   -y, --yolo            skip permission prompts (use with care)
       --plan            start in read-only plan mode (the default)
       --build           start in build mode (writes and commands ask first)
+      --auto            start in auto mode (classify low-risk tool calls)
+      --worktree <name> start in an existing git worktree
+      --acp             run as an Agent Client Protocol server over stdio
       --verbose         show full tool output
       --reasoning       show the model's reasoning stream
       --reasoning-effort <level>
@@ -64,9 +69,11 @@ ${style.bold("Options")}
   -v, --version         show the version
 
 ${style.bold("Slash commands")}  /help /clear /compact /model /models /sessions
-                     /resume /plan /mode /commands /cost /audit /init /tools
-                     /checkpoints /checkpoint /rewind /skills /ps /mcp
-                     /connection /verbose /reasoning /think /yolo /exit
+                     /resume /plan /auto /mode /commands /cost /context /btw
+                     /budget /fallback /critic /goal
+                     /rename /delete /export /audit /init /tools
+                     /checkpoints /checkpoint /rewind /skills /agents /ps /mcp
+                     /worktree /review /connection /verbose /reasoning /think /yolo /exit
 
 ${style.bold("Composer")}  prefix ! to run a shell command, use @path to attach a file
 `;
@@ -327,6 +334,56 @@ class TerminalUI implements AgentUI {
     return "deny";
   }
 
+  async askUser(
+    request: AskUserRequest,
+    signal?: AbortSignal,
+  ): Promise<string | string[]> {
+    this.spinner.stop();
+    this.finishText();
+    if (!this.reader || !process.stdin.isTTY || signal?.aborted) return "";
+
+    process.stdout.write(`\n${style.bold(request.question)}\n`);
+    request.options.forEach((option, index) => {
+      process.stdout.write(
+        `  ${style.bold(`[${index + 1}]`)} ${option.label}` +
+          (option.description ? `  ${style.dim(option.description)}` : "") +
+          "\n",
+      );
+    });
+    const read = this.reader.read(
+      request.multiple
+        ? `${style.dim("choose one or more numbers, comma separated")} › `
+        : `${style.dim("choose a number")} › `,
+    );
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<string>((resolve) => {
+      onAbort = () => {
+        this.reader?.cancelPending();
+        resolve("");
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    const answer = await Promise.race([read, aborted]);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+
+    const picks: string[] = [];
+    for (const part of (answer ?? "").split(/[\s,]+/).filter(Boolean)) {
+      const index = Number.parseInt(part, 10);
+      const option = Number.isFinite(index)
+        ? request.options[index - 1]
+        : request.options.find(
+            (candidate) =>
+              candidate.label.toLowerCase() === part.toLowerCase() ||
+              candidate.value?.toLowerCase() === part.toLowerCase(),
+          );
+      if (!option) continue;
+      const value = option.value?.trim() || option.label;
+      if (!picks.includes(value)) picks.push(value);
+      if (!request.multiple) break;
+    }
+    return request.multiple ? picks : (picks[0] ?? "");
+  }
+
   idle(): void {
     this.spinner.stop();
     this.finishText();
@@ -418,7 +475,7 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  let ui: TerminalUI;
+  let ui!: TerminalUI;
   let machineOutput: MachineOutput | undefined;
   if (machine) {
     machineOutput = new MachineOutput(args.outputFormat as "json" | "stream-json");
@@ -444,7 +501,7 @@ async function main(): Promise<void> {
       cwd: controller.cwd,
       input_tokens: controller.session.inputTokens,
       output_tokens: controller.session.outputTokens,
-      estimated_tokens: controller.session.estimatedTokens(),
+      estimated_tokens: controller.session.contextTokens(),
       context_window: controller.config.contextWindow,
       cost:
         typeof usage.cost === "number" && usage.cost_known ? usage.cost : undefined,
@@ -635,7 +692,7 @@ async function main(): Promise<void> {
           if (compacted.compacted) {
             success(
               `Compacted. Estimated context is now ~${controller.session
-                .estimatedTokens()
+                .contextTokens()
                 .toLocaleString()} tokens.`,
             );
           } else {
@@ -695,18 +752,31 @@ async function main(): Promise<void> {
             : "Build mode on: writes and commands ask first.",
         );
         return true;
+      case "/auto":
+        await controller.command("mode.set", {
+          mode: controller.permissions.isAutoMode() ? "build" : "auto",
+        });
+        success(
+          controller.permissions.isAutoMode()
+            ? "Auto mode on: low-risk tool calls run without asking."
+            : "Auto mode off.",
+        );
+        return true;
       case "/mode": {
         if (!value) {
           info(`Permission mode: ${controller.permissions.mode()}.`);
-          info("Set with /mode plan|build.");
+          info("Set with /mode plan|build|auto.");
           return true;
         }
         try {
           await controller.command("mode.set", { mode: value });
+          const mode = controller.permissions.mode();
           success(
-            controller.permissions.isPlanMode()
+            mode === "plan"
               ? "Plan mode on (read-only)."
-              : "Build mode on: writes and commands ask first.",
+              : mode === "auto"
+                ? "Auto mode on: low-risk tool calls run without asking."
+                : "Build mode on: writes and commands ask first.",
           );
         } catch (err) {
           warn(err instanceof Error ? err.message : String(err));
@@ -768,6 +838,146 @@ async function main(): Promise<void> {
         }
         return true;
       }
+      case "/budget": {
+        if (value) {
+          const [scope, amount] = value.split(/\s+/);
+          const field =
+            scope === "session"
+              ? "sessionUsd"
+              : scope === "turn"
+                ? "turnUsd"
+                : scope === "daily"
+                  ? "dailyUsd"
+                  : undefined;
+          if (!field) {
+            warn("Usage: /budget [session|turn|daily] <usd|off>");
+            return true;
+          }
+          const parsed =
+            amount === "off" || amount === "none"
+              ? null
+              : Number(amount);
+          if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) {
+            warn("The cap must be a non-negative number of dollars, or off.");
+            return true;
+          }
+          await controller.command("budget.set", { [field]: parsed });
+        }
+        const data = (await controller.command("budget.get")) as {
+          spent_usd: number;
+          turn_spent_usd: number;
+          reserved_usd: number;
+          daily_spent_usd: number;
+          session_cap_usd: number | null;
+          turn_cap_usd: number | null;
+          daily_cap_usd: number | null;
+          remaining_session_usd: number | null;
+          remaining_turn_usd: number | null;
+          remaining_daily_usd: number | null;
+        };
+        const money = (value: number | null) =>
+          value === null ? "none" : `$${value.toFixed(4)}`;
+        process.stdout.write(
+          `${style.bold("Budget")}\n` +
+            `  session: ${money(data.spent_usd)} spent${data.session_cap_usd === null ? "" : ` / ${money(data.session_cap_usd)} cap`}${data.remaining_session_usd === null ? "" : ` · ${money(data.remaining_session_usd)} left`}\n` +
+            `  turn:    ${money(data.turn_spent_usd)} spent${data.turn_cap_usd === null ? "" : ` / ${money(data.turn_cap_usd)} cap`}\n` +
+            `  daily:   ${money(data.daily_spent_usd)} spent${data.daily_cap_usd === null ? "" : ` / ${money(data.daily_cap_usd)} cap`}\n` +
+            `  reserved: ${money(data.reserved_usd)}\n` +
+            `  Set a cap with /budget session 5, /budget turn 0.50, or /budget daily 20. Use off to clear.\n`,
+        );
+        return true;
+      }
+      case "/fallback": {
+        if (value) {
+          const chain =
+            value === "off" || value === "none"
+              ? []
+              : value.split(/[,\s]+/).map((entry) => entry.trim()).filter(Boolean);
+          await controller.command("fallback.set", { chain });
+        }
+        const data = (await controller.command("fallback.get")) as {
+          chain: string[];
+          model: string;
+        };
+        process.stdout.write(
+          `${style.bold("Fallback chain")} ${data.model}${data.chain.length > 0 ? ` → ${data.chain.join(" → ")}` : " (disabled)"}\n` +
+            "  Set with /fallback <model> [model...] or disable with /fallback off.\n",
+        );
+        return true;
+      }
+      case "/critic": {
+        if (value) {
+          if (value === "off" || value === "none") {
+            await controller.command("critic.set", { enabled: false });
+          } else {
+            await controller.command("critic.set", { model: value, enabled: true });
+          }
+        }
+        const data = (await controller.command("critic.get")) as {
+          enabled: boolean;
+          model: string | null;
+          on: string[];
+        };
+        process.stdout.write(
+          `${style.bold("Critic")} ${data.enabled && data.model ? data.model : "disabled"}` +
+            `${data.model ? `  checkpoints: ${data.on.join(", ")}` : ""}\n` +
+            "  Use a model from a different family. Set with /critic <model> or /critic off.\n",
+        );
+        return true;
+      }
+      case "/goal": {
+        const lower = value.toLowerCase();
+        if (!value) {
+          const state = (await controller.command("goal.get")) as {
+            objective: string;
+            status: string;
+            iteration: number;
+            maxIterations: number;
+            bestScore: number;
+            lastJudge?: { score: number; blockers: string[] };
+            error?: string;
+          } | null;
+          if (!state) {
+            info("No goal yet. Start one with /goal <objective>.");
+            info("Set a judge model first with /goal model <id>.");
+          } else {
+            process.stdout.write(
+              `${style.bold("Goal")} ${state.status}  ·  iteration ${state.iteration}/${state.maxIterations}  ·  best ${state.bestScore.toFixed(2)}\n` +
+                `  ${state.objective}\n` +
+                (state.lastJudge
+                  ? `  last judge: ${state.lastJudge.score.toFixed(2)}${state.lastJudge.blockers[0] ? ` · ${state.lastJudge.blockers[0]}` : ""}\n`
+                  : "") +
+                (state.error ? `  ${state.error}\n` : ""),
+            );
+          }
+          return true;
+        }
+        if (lower === "stop" || lower === "cancel") {
+          await controller.command("goal.stop");
+          success("Goal stopped.");
+          return true;
+        }
+        if (lower.startsWith("model ")) {
+          const model = value.slice("model ".length).trim();
+          const data = (await controller.command("goal.set", { judgeModel: model })) as {
+            judgeModel: string | null;
+          };
+          success(`Goal judge set to ${data.judgeModel ?? "none"}.`);
+          return true;
+        }
+        try {
+          const state = (await controller.command("goal.start", { objective: value })) as {
+            objective: string;
+            maxIterations: number;
+          };
+          success(
+            `Goal started (up to ${state.maxIterations} iterations). Use /goal to check progress or /goal stop to stop.`,
+          );
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        return true;
+      }
       case "/cost": {
         const data = (await controller.command("cost.get")) as {
           session: { id: string; messages: number };
@@ -777,13 +987,27 @@ async function main(): Promise<void> {
           context_window: number;
           cost: number;
           cost_known: boolean;
+          budget: {
+            spent_usd: number;
+            turn_spent_usd: number;
+            daily_spent_usd: number;
+            reserved_usd: number;
+            session_cap_usd: number | null;
+            turn_cap_usd: number | null;
+            daily_cap_usd: number | null;
+          };
           turns: TurnUsage[];
         };
+        const money = (value: number | null) =>
+          value === null ? "none" : `$${value.toFixed(4)}`;
         process.stdout.write(
           `${style.bold("Session")} ${data.session.id}\n` +
             `  messages: ${data.session.messages}  ·  estimated context: ~${data.estimated_tokens.toLocaleString()} tokens\n` +
             `  tokens reported: ${data.input_tokens.toLocaleString()} in / ${data.output_tokens.toLocaleString()} out\n` +
-            `  estimated cost: ${data.cost_known ? `$${data.cost.toFixed(4)}` : "unknown (no pricing configured or advertised)"}\n`,
+            `  estimated cost: ${data.cost_known ? `$${data.cost.toFixed(4)}` : "unknown (no pricing configured or advertised)"}\n` +
+            `  budget spend: ${money(data.budget.spent_usd)} session` +
+            `${data.budget.session_cap_usd === null ? "" : ` / ${money(data.budget.session_cap_usd)} cap`}` +
+            `  ·  ${money(data.budget.reserved_usd)} reserved\n`,
         );
         if (data.turns.length > 0) {
           process.stdout.write(style.bold("Recent turns") + "\n");
@@ -794,6 +1018,99 @@ async function main(): Promise<void> {
                 `${turn.inputTokens.toLocaleString()} in / ${turn.outputTokens.toLocaleString()} out  ${turnCost}\n`,
             );
           }
+        }
+        return true;
+      }
+      case "/context": {
+        const data = (await controller.command("context.get")) as {
+          system: number;
+          messages: number;
+          tools: number;
+          total: number;
+          reported: number;
+          context_window: number;
+          threshold: number;
+          remaining: number;
+          by_role: { user: number; assistant: number; tool: number };
+        };
+        const percent =
+          data.context_window > 0 ? (data.total / data.context_window) * 100 : 0;
+        process.stdout.write(
+          `${style.bold("Context")} ${data.total.toLocaleString()} / ${data.context_window.toLocaleString()} tokens (${percent.toFixed(1)}%)\n` +
+            `  system prompt: ${data.system.toLocaleString()}\n` +
+            `  messages: ${data.messages.toLocaleString()}  (user ${data.by_role.user.toLocaleString()}, assistant ${data.by_role.assistant.toLocaleString()}, tool ${data.by_role.tool.toLocaleString()})\n` +
+            `  tool schemas: ${data.tools.toLocaleString()}\n` +
+            `  reported prompt: ${data.reported.toLocaleString()}\n` +
+            `  compact threshold: ${data.threshold.toLocaleString()}  ·  remaining: ${data.remaining.toLocaleString()}\n`,
+        );
+        return true;
+      }
+      case "/btw": {
+        if (!value) {
+          info("Usage: /btw <side question>");
+          return true;
+        }
+        try {
+          const data = (await controller.command("btw.ask", { question: value })) as {
+            answer: string;
+          };
+          process.stdout.write(`${data.answer}\n`);
+          info("(side question; not added to the conversation)");
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        return true;
+      }
+      case "/rename": {
+        if (!value) {
+          info("Usage: /rename <new title>");
+          return true;
+        }
+        try {
+          const data = (await controller.command("session.rename", {
+            title: value,
+          })) as { title: string };
+          success(`Renamed session to "${data.title}".`);
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        return true;
+      }
+      case "/delete": {
+        const id = value || controller.session.id;
+        if (id === controller.session.id) {
+          const answer = await ui.askUser(
+            {
+              question: `Delete the current session ${id}?`,
+              options: [
+                { label: "Delete", value: "yes" },
+                { label: "Cancel", value: "no" },
+              ],
+              multiple: false,
+            },
+            undefined,
+          );
+          if (!String(answer).toLowerCase().startsWith("yes")) {
+            info("Cancelled.");
+            return true;
+          }
+        }
+        try {
+          await controller.command("session.delete", { id });
+          success(`Deleted session ${id}.`);
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        return true;
+      }
+      case "/export": {
+        try {
+          const data = (await controller.command("session.export", {
+            path: value || undefined,
+          })) as { path: string };
+          success(`Exported to ${path.relative(cwd, data.path) || data.path}.`);
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
         }
         return true;
       }
@@ -877,6 +1194,109 @@ async function main(): Promise<void> {
         }
         return true;
       }
+      case "/review": {
+        try {
+          const words = value.split(/\s+/).filter(Boolean);
+          const staged = words.some((word) => word === "--staged" || word === "staged");
+          const baseIndex = words.indexOf("base");
+          const base =
+            baseIndex >= 0
+              ? words[baseIndex + 1]
+              : words.find((word) => !word.startsWith("--") && word !== "staged");
+          await controller.command("review.start", {
+            staged,
+            base: base || undefined,
+          });
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        return true;
+      }
+      case "/worktree": {
+        const words = value.split(/\s+/).filter(Boolean);
+        const action = words[0] ?? "list";
+        try {
+          if (action === "list") {
+            const items = (await controller.command("worktree.list")) as Array<{ line: string }>;
+            if (items.length === 0) {
+              info("No worktrees (or not a git repository).");
+            }
+            for (const item of items) process.stdout.write(`  ${item.line}\n`);
+            return true;
+          }
+          if (action === "new") {
+            const name = words[1];
+            if (!name) {
+              info("Usage: /worktree new <name> [base]");
+              return true;
+            }
+            const result = (await controller.command("worktree.new", {
+              name,
+              base: words[2],
+            })) as { worktree: { name: string; path: string; branch: string | null } };
+            success(`Created ${result.worktree.name} at ${result.worktree.path}.`);
+            info(`Start a session there with: justcode --worktree ${result.worktree.name}`);
+            return true;
+          }
+          if (action === "switch") {
+            const name = words[1];
+            if (!name) {
+              info("Usage: /worktree switch <name>");
+              return true;
+            }
+            await controller.command("worktree.switch", { name });
+            success(`Switched to ${name}.`);
+            return true;
+          }
+          if (action === "remove") {
+            const name = words[1];
+            if (!name) {
+              info("Usage: /worktree remove <name> [--force]");
+              return true;
+            }
+            await controller.command("worktree.remove", {
+              name,
+              force: words.includes("--force"),
+            });
+            success(`Removed ${name}.`);
+            return true;
+          }
+          info("Usage: /worktree [list|new|switch|remove] ...");
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+        }
+        return true;
+      }
+      case "/agents": {
+        const agents = (await controller.command("agents.list")) as Array<{
+          name: string;
+          description: string;
+          model?: string;
+          tools: string[];
+          concurrency: number;
+          source: string;
+        }>;
+        if (agents.length === 0) {
+          info("No custom agents found.");
+          info("Add Markdown files under ~/.config/justcode/agents/ or ./.justcode/agents/.");
+          return true;
+        }
+        for (const agent of agents) {
+          const detail = [
+            agent.model ? `model ${agent.model}` : "",
+            agent.tools.length > 0 ? `tools ${agent.tools.join(",")}` : "default tools",
+            `max ${agent.concurrency}`,
+            agent.source,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          process.stdout.write(
+            `  ${style.bold(agent.name.padEnd(20))} ${style.gray(agent.description)}\n`,
+          );
+          process.stdout.write(`    ${style.dim(detail)}\n`);
+        }
+        return true;
+      }
       case "/skills": {
         const skills = (await controller.command("skills.list")) as Array<{
           name: string;
@@ -905,10 +1325,26 @@ async function main(): Promise<void> {
         return true;
       }
       case "/mcp": {
+        const words = value.split(/\s+/).filter(Boolean);
+        if (words.length >= 3 && (words[0] === "enable" || words[0] === "disable")) {
+          try {
+            const data = (await controller.command("mcp.tool.set", {
+              server: words[1],
+              tool: words[2],
+              enabled: words[0] === "enable",
+            })) as { server: string; tool: string; enabled: boolean };
+            success(
+              `MCP tool ${data.tool} on ${data.server} ${data.enabled ? "enabled" : "disabled"}.`,
+            );
+          } catch (err) {
+            error(err instanceof Error ? err.message : String(err));
+          }
+          return true;
+        }
         const states = (await controller.command("mcp.list")) as Array<{
           name: string;
           connected: boolean;
-          tools: Array<{ name: string; description: string }>;
+          tools: Array<{ name: string; description: string; enabled?: boolean }>;
           error?: string;
         }>;
         if (states.length === 0) {
@@ -923,6 +1359,12 @@ async function main(): Promise<void> {
               (state.error ? `  ${style.red(state.error)}` : "") +
               "\n",
           );
+          for (const tool of state.tools) {
+            process.stdout.write(
+              `    ${tool.name}${tool.enabled === false ? style.dim(" [disabled]") : ""}` +
+                `  ${style.dim(tool.description)}\n`,
+            );
+          }
         }
         return true;
       }

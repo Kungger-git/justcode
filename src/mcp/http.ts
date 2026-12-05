@@ -1,6 +1,7 @@
 import type { McpServerConfig } from "../config.ts";
 import { sseData, splitSseEvents } from "../providers/http.ts";
 import type { McpTransport } from "./types.ts";
+import { fetchWithProxy } from "../proxy.ts";
 
 const DEFAULT_TIMEOUT = 60_000;
 
@@ -33,7 +34,7 @@ export class HttpMcpTransport implements McpTransport {
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let response: Response;
     try {
-      response = await fetch(this.url, {
+      response = await fetchWithProxy(this.url, {
         method: "POST",
         headers: {
           ...this.headers,
@@ -79,7 +80,7 @@ export class HttpMcpTransport implements McpTransport {
   }
 
   async notify(method: string, params?: Record<string, unknown>): Promise<void> {
-    const response = await fetch(this.url, {
+    const response = await fetchWithProxy(this.url, {
       method: "POST",
       headers: {
         ...this.headers,

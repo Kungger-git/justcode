@@ -14,8 +14,12 @@
     "start": "node src/cli.ts",
     "start:tui": "cargo run --manifest-path tui/Cargo.toml --",
     "build:tui": "cargo build --release --manifest-path tui/Cargo.toml",
-    "test": "node --test test/",
+    "test": "node --test \"test/**/*.test.ts\" && tsc --noEmit",
     "test:tui": "cargo test --workspace"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   },
   "keywords": [
     "ai",

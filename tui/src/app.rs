@@ -50,6 +50,7 @@ impl Connection {
 pub enum Mode {
     Plan,
     Build,
+    Auto,
 }
 
 impl Mode {
@@ -57,13 +58,15 @@ impl Mode {
         match self {
             Mode::Plan => "PLAN",
             Mode::Build => "BUILD",
+            Mode::Auto => "AUTO",
         }
     }
 
     pub fn next(self) -> Mode {
         match self {
             Mode::Plan => Mode::Build,
-            Mode::Build => Mode::Plan,
+            Mode::Build => Mode::Auto,
+            Mode::Auto => Mode::Plan,
         }
     }
 
@@ -76,6 +79,7 @@ impl Mode {
         {
             "plan" => Some(Mode::Plan),
             "build" | "default" | "normal" | "ask" => Some(Mode::Build),
+            "auto" | "autoapprove" | "auto-approve" => Some(Mode::Auto),
             _ => None,
         }
     }
@@ -110,6 +114,51 @@ pub struct Permission {
     pub preview: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct AskQuestion {
+    pub id: String,
+    pub question: String,
+    pub options: Vec<crate::protocol::QuestionOption>,
+    pub multiple: bool,
+    pub selected: usize,
+    pub checked: Vec<bool>,
+}
+
+impl AskQuestion {
+    pub fn answer(&self) -> Vec<String> {
+        let pick = |index: usize| {
+            let option = &self.options[index];
+            option
+                .value
+                .clone()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| option.label.clone())
+        };
+        if self.multiple {
+            self.checked
+                .iter()
+                .enumerate()
+                .filter(|(_, checked)| **checked)
+                .map(|(index, _)| pick(index))
+                .collect()
+        } else {
+            self.options
+                .get(self.selected)
+                .map(|_| vec![pick(self.selected)])
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// A simple yes/no confirmation that turns into a backend request.
+#[derive(Debug, Clone)]
+pub struct Confirm {
+    pub prompt: String,
+    pub command: String,
+    pub args: serde_json::Value,
+    pub kind: RequestKind,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind {
     Models,
@@ -124,8 +173,20 @@ pub enum RequestKind {
     Commands,
     Files,
     Skills,
+    Agents,
+    Worktrees,
     Jobs,
     Mcp,
+    McpToggle,
+    Btw,
+    Context,
+    Budget,
+    Fallback,
+    Critic,
+    Goal,
+    Rename,
+    Delete,
+    Export,
     Shell(usize),
     Custom,
     Plain,
@@ -144,6 +205,10 @@ pub enum Action {
     Permission {
         id: String,
         answer: String,
+    },
+    Question {
+        id: String,
+        answer: Vec<String>,
     },
     Command {
         id: String,
@@ -171,6 +236,7 @@ pub struct App {
     pub yolo: bool,
     pub reasoning: bool,
     pub reasoning_effort: Option<String>,
+    pub bell: bool,
     pub git_branch: Option<String>,
     pub git_dirty: bool,
     pub connection: Connection,
@@ -183,6 +249,7 @@ pub struct App {
     pub(crate) reasoning_started: Option<Instant>,
     pub(crate) reasoning_duration_ms: u64,
     pub pending_permission: Option<Permission>,
+    pub pending_question: Option<AskQuestion>,
     pub composer: TextArea<'static>,
     pub history: Vec<String>,
     pub(crate) history_pos: Option<usize>,
@@ -220,6 +287,8 @@ pub struct App {
     pub total_height: usize,
     pub cache_width: u16,
     pub cache_dirty: bool,
+    /// Bumped whenever the transcript is replaced, so inline mode can reset.
+    pub transcript_generation: u64,
     /// Entries that need re-rendering (streaming text, finished tools).
     pub stream_dirty: Vec<usize>,
     /// Tool spinners changed; only running tool cards need re-rendering.
@@ -236,6 +305,8 @@ pub struct App {
     pub search: Option<SearchState>,
     pub keybindings: KeyBindings,
     pub mouse_capture: bool,
+    /// Render in the inline viewport with terminal scrollback.
+    pub inline: bool,
     /// Tests and demos keep this off so they never touch the user's config.
     pub persist_theme: bool,
     pub focused: bool,
@@ -260,6 +331,7 @@ impl App {
             yolo: false,
             reasoning: false,
             reasoning_effort: None,
+            bell: false,
             git_branch: None,
             git_dirty: false,
             connection: Connection::Checking,
@@ -272,6 +344,7 @@ impl App {
             reasoning_started: None,
             reasoning_duration_ms: 0,
             pending_permission: None,
+            pending_question: None,
             composer,
             history: Vec::new(),
             history_pos: None,
@@ -307,6 +380,7 @@ impl App {
             total_height: 0,
             cache_width: 0,
             cache_dirty: true,
+            transcript_generation: 0,
             stream_dirty: Vec::new(),
             spinner_dirty: false,
             new_lines: 0,
@@ -318,6 +392,7 @@ impl App {
             search: None,
             keybindings: KeyBindings::defaults(),
             mouse_capture: true,
+            inline: false,
             persist_theme: false,
             focused: true,
             last_esc: None,
@@ -567,9 +642,19 @@ impl App {
 
     /// Explain why a turn finished while the terminal was unfocused.
     pub(crate) fn notify_background(&self, body: &str) {
+        if self.bell {
+            self.ring_bell();
+        }
         if !self.focused {
             notify("justcode", body);
         }
+    }
+
+    /// Ring the terminal bell without disturbing the alternate screen.
+    pub(crate) fn ring_bell(&self) {
+        let mut stdout = std::io::stdout();
+        let _ = write!(stdout, "\x07");
+        let _ = stdout.flush();
     }
 }
 

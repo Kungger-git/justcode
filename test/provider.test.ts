@@ -285,6 +285,91 @@ test("provider sends reasoning_effort when configured and can change it", async 
   }
 });
 
+test("Anthropic requests map reasoning effort, cache the prompt, and round-trip usage", async () => {
+  const bodies: Array<Record<string, any>> = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, any>);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ content: [{ type: "text", text: "ok" }] }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    provider: "anthropic",
+    model: "claude-test",
+    maxTokens: 8192,
+    temperature: 0,
+    maxRetries: 0,
+    reasoningEffort: "medium",
+    roundTripReasoning: true,
+    sessionId: "ses_test",
+  });
+  try {
+    await provider.complete([
+      { role: "system", content: "you are helpful" },
+      { role: "user", content: "hello" },
+    ]);
+    const body = bodies[0];
+    assert.deepEqual(body.thinking, { type: "enabled", budget_tokens: 4096 });
+    assert.equal(body.temperature, 1);
+    assert.deepEqual(body.system, [
+      {
+        type: "text",
+        text: "you are helpful",
+        cache_control: { type: "ephemeral" },
+      },
+    ]);
+    assert.deepEqual(body.messages.at(-1).content, [
+      { type: "text", text: "hello", cache_control: { type: "ephemeral" } },
+    ]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Responses requests store encrypted reasoning and a prompt cache key", async () => {
+  const bodies: Array<Record<string, any>> = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, any>);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    provider: "openai-responses",
+    model: "gpt-test",
+    maxTokens: 1024,
+    temperature: 0,
+    maxRetries: 0,
+    roundTripReasoning: true,
+    sessionId: "ses_test",
+  });
+  try {
+    await provider.complete([{ role: "user", content: "hello" }]);
+    const body = bodies[0];
+    assert.equal(body.store, false);
+    assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+    assert.equal(body.prompt_cache_key, "ses_test");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("OpenRouter requests carry a sticky session id and cache breakpoints", async () => {
   const bodies: Array<Record<string, any>> = [];
   const original = globalThis.fetch;
@@ -324,5 +409,85 @@ test("OpenRouter requests carry a sticky session id and cache breakpoints", asyn
     assert.equal(typeof body.messages[2].content, "string");
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("a 429 with Retry-After waits and resumes automatically", async () => {
+  let requests = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      requests++;
+      if (requests === 1) {
+        response.writeHead(429, {
+          "content-type": "application/json",
+          "retry-after": "0",
+        });
+        response.end(JSON.stringify({ error: { message: "rate limited" } }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "resumed" }, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const notices: string[] = [];
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "test-model",
+    maxTokens: 64,
+    temperature: 0,
+    maxRetries: 0,
+    idleTimeoutMs: 1000,
+    onNotice: (text) => notices.push(text),
+  });
+  try {
+    const result = await provider.stream({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal(result.content, "resumed");
+    assert.equal(requests, 2);
+    assert.ok(notices.some((notice) => /Rate limited/i.test(notice)));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("a rate limit longer than the configured maximum fails instead of waiting", async () => {
+  let requests = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      requests++;
+      response.writeHead(429, {
+        "content-type": "application/json",
+        "retry-after": "3600",
+      });
+      response.end(JSON.stringify({ error: { message: "rate limited" } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const provider = new Provider({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "test-model",
+    maxTokens: 64,
+    temperature: 0,
+    maxRetries: 0,
+    maxRateLimitWaitMs: 1000,
+    onNotice: () => {},
+  });
+  try {
+    await assert.rejects(
+      provider.stream({ messages: [{ role: "user", content: "hi" }] }),
+      /rate limited/i,
+    );
+    assert.equal(requests, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

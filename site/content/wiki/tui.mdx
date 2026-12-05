@@ -119,6 +119,15 @@ move, and <KeyCap>Enter</KeyCap> to choose.
 ![Model picker](/screenshots/models.png)
 ![Rewind picker](/screenshots/rewind.png)
 
+## Inline scrollback
+
+`justcode --inline` (or `JUSTCODE_INLINE=1`) uses a small inline viewport instead of the
+alternate screen. Finalized transcript entries are written above the viewport into normal
+terminal scrollback, while the composer and the currently streaming entry remain live.
+This keeps justcode's output next to your other shell commands and works better in
+terminals that handle scrollback poorly in the alternate screen. The default full-screen
+mode is unchanged.
+
 ## Backend override
 
 The TUI launches the Node backend through `src/rpc.ts`. Override it with

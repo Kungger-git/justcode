@@ -46,9 +46,11 @@ pub fn demo_app() -> App {
             output_tokens: 1_284,
         },
         plan: true,
+        mode: Some("plan".to_string()),
         yolo: false,
         reasoning: false,
         reasoning_effort: None,
+        bell: false,
         git_branch: Some("main".to_string()),
         git_dirty: true,
     });

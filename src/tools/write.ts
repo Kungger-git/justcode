@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { atomicWriteFile } from "../atomic.ts";
+import { assertFileHash } from "../hash-anchor.ts";
+import { checkImports } from "../package-check.ts";
 import { resolveWorkspacePath } from "./paths.ts";
 import type { Tool } from "./types.ts";
 import { stringArg } from "./types.ts";
@@ -15,6 +17,10 @@ export const writeTool: Tool = {
     properties: {
       path: { type: "string", description: "File path to write" },
       content: { type: "string", description: "Full file contents" },
+      expectedHash: {
+        type: "string",
+        description: "sha256 anchor from read; rejects the overwrite if the file changed",
+      },
     },
     required: ["path", "content"],
     additionalProperties: false,
@@ -32,16 +38,27 @@ export const writeTool: Tool = {
       allowOutside: ctx.config.allowOutsideWorkspace,
     });
     const existed = existsSync(target);
+    let previous = "";
     if (existed) {
       ctx.services?.fileState?.assertNotStale(target, requested);
-      const previous = readFileSync(target, "utf8");
+      previous = readFileSync(target, "utf8");
+      assertFileHash(
+        previous,
+        typeof args.expectedHash === "string" ? args.expectedHash : undefined,
+        requested,
+      );
       if (previous === content) return `${requested} already has exactly that content.`;
     }
+    const importCheck = await checkImports(requested, previous, content, ctx.config, ctx.cwd, {
+      signal: ctx.signal,
+    });
+    if (importCheck.blocked) throw new Error(importCheck.text);
     atomicWriteFile(target, content);
     ctx.services?.fileState?.noteWrite(target, content);
     const lines = content === "" ? 0 : content.split("\n").length;
-    return existed
+    const summary = existed
       ? `Overwrote ${requested} (${lines} lines, ${Buffer.byteLength(content)} bytes).`
       : `Created ${requested} (${lines} lines, ${Buffer.byteLength(content)} bytes).`;
+    return importCheck.warning ? `${summary}\n\n${importCheck.warning}` : summary;
   },
 };

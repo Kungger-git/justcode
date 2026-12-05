@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { Agent } from "../src/agent.ts";
 import type { AgentUI } from "../src/agent.ts";
+import { BudgetManager } from "../src/budget.ts";
 import { CheckpointManager } from "../src/checkpoints.ts";
 import { defaultConfig } from "../src/config.ts";
 import { PermissionManager } from "../src/permissions.ts";
@@ -12,6 +13,7 @@ import { Provider } from "../src/provider.ts";
 import { Session } from "../src/session.ts";
 import type { TurnUsage } from "../src/session.ts";
 import { createTools } from "../src/tools/index.ts";
+import { resultText } from "../src/tools/types.ts";
 import { startMockServer } from "./mock-server.ts";
 
 process.env.XDG_DATA_HOME = mkdtempSync(path.join(tmpdir(), "justcode-data-"));
@@ -142,6 +144,55 @@ test("agent reports per-turn token usage and cost", async () => {
     assert.equal(turns[0].outputTokens, 30);
     assert.ok(Math.abs((turns[0].cost ?? 0) - 0.00028) < 1e-9);
     assert.equal(session.recentTurns(10)[0].index, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("agent prices cached prompt tokens in the turn cost", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      content: "Done.",
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 20,
+        prompt_tokens_details: { cached_tokens: 40 },
+      },
+    },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: 512,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const turns: TurnUsage[] = [];
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      pricing: { input: 1, output: 2, cacheRead: 0.1 },
+      ui: {
+        onText() {},
+        onTurnUsage(usage) {
+          turns.push(usage);
+        },
+      },
+    });
+
+    await agent.run("hello");
+    assert.equal(turns.length, 1);
+    assert.equal(session.cacheReadTokens, 40);
+    assert.ok(Math.abs((turns[0].cost ?? 0) - 0.000104) < 1e-9);
   } finally {
     await server.close();
   }
@@ -412,7 +463,7 @@ test("edit tool applies a whitespace-tolerant match", async () => {
       { cwd, config },
     );
 
-  assert.match(result ?? "", /1 replacement/);
+  assert.match(result === undefined ? "" : resultText(result), /1 replacement/);
   assert.match(readFileSync(path.join(cwd, "sample.ts"), "utf8"), /hello/);
 });
 
@@ -425,4 +476,268 @@ test("read tool refuses paths outside the workspace", async () => {
       ?.execute({ path: "../../etc/passwd" }, { cwd, config }) ?? Promise.resolve(""),
     /outside the workspace/,
   );
+});
+
+test("ask_user returns the selected options to the model", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      toolCalls: [
+        {
+          id: "call_1",
+          name: "ask_user",
+          arguments: JSON.stringify({
+            question: "Which database?",
+            options: [
+              { label: "SQLite", value: "sqlite" },
+              { label: "Postgres", value: "postgres" },
+            ],
+            multiple: true,
+          }),
+        },
+      ],
+    },
+    { content: "Using SQLite and Postgres." },
+  ]);
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: 512,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const texts: string[] = [];
+    let asked: unknown;
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      ui: {
+        onText(text) {
+          texts.push(text);
+        },
+        async askUser(request) {
+          asked = request;
+          return ["sqlite", "postgres"];
+        },
+      },
+    });
+
+    await agent.run("pick databases");
+    assert.deepEqual(
+      (asked as { question: string }).question,
+      "Which database?",
+    );
+    const toolMessage = session.messages.find((message) => message.role === "tool");
+    assert.equal(toolMessage?.content, "sqlite, postgres");
+    assert.equal(texts.join(""), "Using SQLite and Postgres.");
+    assert.equal(server.requests, 2);
+  } finally {
+    await server.close();
+  }
+});
+
+test("ask_user without an interactive UI returns a tool error", async () => {
+  const cwd = workspace();
+  const config = configFor("http://127.0.0.1:1/v1");
+  const session = Session.create(cwd, config.model);
+  const tool = createTools().find((candidate) => candidate.name === "ask_user");
+  assert.ok(tool);
+  await assert.rejects(
+    tool.execute(
+      { question: "Pick one", options: ["a", "b"] },
+      { cwd, config, services: { session } },
+    ),
+    /No interactive UI/,
+  );
+});
+
+test("agent repairs a text-shaped tool call", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      content:
+        'I will write it.\n<tool_call>{"name":"write","arguments":{"path":"out.txt","content":"from text\\n"}}</tool_call>',
+    },
+    { content: "Done." },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: config.maxTokens,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const texts: string[] = [];
+    const toolsSeen: string[] = [];
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      ui: uiFor(texts, toolsSeen),
+    });
+
+    await agent.run("write out.txt");
+
+    assert.equal(readFileSync(path.join(cwd, "out.txt"), "utf8"), "from text\n");
+    assert.deepEqual(toolsSeen, ["write"]);
+    assert.match(texts.join(""), /I will write it\./);
+    assert.match(texts.join(""), /Done\./);
+  } finally {
+    await server.close();
+  }
+});
+
+test("agent blocks a request that would exceed the session budget", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([{ content: "should not run" }]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    config.budget.sessionUsd = 0.000001;
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: config.maxTokens,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const budget = new BudgetManager(config, () => ({ input: 1, output: 1 }), [
+      config.model,
+    ]);
+    const session = Session.create(cwd, config.model);
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      ui: uiFor([], []),
+      budget,
+    });
+
+    await assert.rejects(() => agent.run("do work"), /Session spend cap reached/);
+    assert.equal(server.requests, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("agent escalates after repeated tool failures", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      toolCalls: [
+        {
+          id: "call_1",
+          name: "read",
+          arguments: JSON.stringify({ path: "missing-one.txt" }),
+        },
+      ],
+    },
+    {
+      toolCalls: [
+        {
+          id: "call_2",
+          name: "read",
+          arguments: JSON.stringify({ path: "missing-two.txt" }),
+        },
+      ],
+    },
+    { content: "Done." },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    config.fallback.chain = ["strong/model"];
+    config.fallback.escalateAfter = 2;
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: config.maxTokens,
+      temperature: 0,
+      maxRetries: 0,
+      fallbackChain: config.fallback.chain,
+      onNotice: (text) => notices.push(text),
+    });
+    const session = Session.create(cwd, config.model);
+    const texts: string[] = [];
+    const notices: string[] = [];
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      ui: {
+        ...uiFor(texts, []),
+        onNotice(text) {
+          notices.push(text);
+        },
+      },
+    });
+
+    await agent.run("read the files");
+
+    assert.equal(texts.join(""), "Done.");
+    assert.ok(server.bodies.at(-1)?.includes("strong/model"));
+    assert.ok(notices.some((notice) => notice.includes("Escalated to strong/model")));
+  } finally {
+    await server.close();
+  }
+});
+
+test("agent leaves a text-shaped tool call alone when repair is disabled", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      content:
+        'I will write it.\n<tool_call>{"name":"write","arguments":{"path":"out.txt","content":"from text\\n"}}</tool_call>',
+    },
+  ]);
+
+  try {
+    const config = configFor(server.baseUrl);
+    config.toolRepair.enabled = false;
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: config.maxTokens,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const toolsSeen: string[] = [];
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      ui: uiFor([], toolsSeen),
+    });
+
+    await agent.run("write out.txt");
+
+    assert.equal(existsSync(path.join(cwd, "out.txt")), false);
+    assert.deepEqual(toolsSeen, []);
+  } finally {
+    await server.close();
+  }
 });

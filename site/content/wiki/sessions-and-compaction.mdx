@@ -26,6 +26,16 @@ justcode --cli --list              # list saved sessions
 In the TUI, open the session picker with <KeyCap>Ctrl</KeyCap>+<KeyCap>S</KeyCap> or use
 `/sessions` and `/resume <id>`.
 
+## Managing sessions
+
+- `/rename <title>` renames the current session.
+- `/delete [id]` deletes a session; deleting the current one starts a fresh session.
+- `/export [path]` writes a Markdown transcript, including tool calls and reasoning, to
+  `justcode-<session>.md` by default.
+
+These commands work in both the TUI and the CLI. The TUI asks for confirmation before
+deleting the current session.
+
 ## Compaction
 
 Long conversations eventually fill the context window. `compactAt` controls when older messages
@@ -45,7 +55,8 @@ The compaction threshold follows the configured `contextWindow`.
 ## Token totals and cost
 
 `/cost` shows input and output tokens plus an estimated context percentage. The status bar shows
-the same totals.
+the same totals. `/context` breaks the estimate down into the system prompt, messages, and tool
+schemas, and shows the compact threshold.
 
 `pricing` is optional and display-only:
 

@@ -2,8 +2,8 @@ import type { Config, PermissionRule } from "./config.ts";
 
 export type Decision = "allow" | "ask" | "deny";
 
-/** Approval presets cycled with Shift+Tab in the TUI. */
-export type PermissionModeName = "build" | "plan";
+/** Approval modes cycled with Shift+Tab in the TUI. */
+export type PermissionModeName = "build" | "plan" | "auto";
 
 export interface PermissionTarget {
   value: string;
@@ -58,13 +58,14 @@ export function permissionTarget(
     toolName === "read" ||
     toolName === "ls"
   ) {
-    const file = typeof args.path === "string" ? args.path.trim() : "";
+    const file =
+      typeof args.path === "string" ? args.path.trim().replace(/\\/g, "/") : "";
     return file ? { value: file } : undefined;
   }
   if (toolName === "apply_patch") {
     const patch = typeof args.patch === "string" ? args.patch : "";
     const files = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((match) =>
-      match[1].trim(),
+      match[1].trim().replace(/\\/g, "/"),
     );
     return files.length > 0 ? { value: files.join(","), segments: files } : undefined;
   }
@@ -99,22 +100,23 @@ export function matchesPermissionPattern(pattern: string, value: string): boolea
   }
 }
 
-function safeWildcard(pattern: string, target: PermissionTarget): boolean {
-  if (!target.segments || target.segments.length <= 1) {
-    if (pattern.includes("*") && /[`$()]|>>?|</.test(target.value)) return false;
-    return matchesPermissionPattern(pattern, target.value);
-  }
-  // A multi-command line is only covered when every segment matches.
-  return target.segments.every((segment) => {
+function safeWildcard(pattern: string, target: PermissionTarget, any = false): boolean {
+  const matches = (segment: string): boolean => {
     if (pattern.includes("*") && /[`$()]|>>?|</.test(segment)) return false;
     return matchesPermissionPattern(pattern, segment);
-  });
+  };
+  if (!target.segments || target.segments.length <= 1) {
+    return matches(target.value);
+  }
+  // An allow rule only covers a multi-command line when every segment matches;
+  // a deny rule matches as soon as any segment does.
+  return any ? target.segments.some(matches) : target.segments.every(matches);
 }
 
 function ruleMatches(rule: PermissionRule, target: PermissionTarget | undefined): boolean {
   if (!target) return rule.pattern === undefined;
   if (rule.pattern === undefined) return true;
-  return safeWildcard(rule.pattern, target);
+  return safeWildcard(rule.pattern, target, rule.mode === "deny");
 }
 
 function decisionForRules(
@@ -183,23 +185,37 @@ export function describeSessionRule(rule: SessionAllow): string {
 export class PermissionManager {
   private config: Config;
   private planMode: boolean;
+  private autoMode = false;
   private sessionAllowed: SessionAllow[] = [];
 
-  constructor(config: Config, planMode: boolean) {
+  constructor(config: Config, planMode: boolean, mode?: PermissionModeName) {
     this.config = config;
-    this.planMode = planMode;
+    this.planMode = planMode && mode !== "auto";
+    this.autoMode = mode === "auto";
   }
 
   setPlanMode(planMode: boolean): void {
     this.planMode = planMode;
+    if (planMode) this.autoMode = false;
   }
 
   isPlanMode(): boolean {
     return this.planMode;
   }
 
+  isAutoMode(): boolean {
+    return this.autoMode;
+  }
+
+  setAutoMode(auto: boolean): void {
+    this.autoMode = auto;
+    if (auto) this.planMode = false;
+  }
+
   mode(): PermissionModeName {
-    return this.planMode ? "plan" : "build";
+    if (this.planMode) return "plan";
+    if (this.autoMode) return "auto";
+    return "build";
   }
 
   /** Switch modes by name. Returns false for an unknown mode. */
@@ -209,12 +225,17 @@ export class PermissionManager {
       this.setPlanMode(true);
       return true;
     }
+    if (normalized === "auto" || normalized === "autoapprove" || normalized === "autoapproval") {
+      this.setAutoMode(true);
+      return true;
+    }
     if (
       normalized === "build" ||
       normalized === "default" ||
       normalized === "normal" ||
       normalized === "ask"
     ) {
+      this.setAutoMode(false);
       this.setPlanMode(false);
       return true;
     }
@@ -245,7 +266,10 @@ export class PermissionManager {
     if (configured === "deny") return "deny";
     if (configured === "allow") return "allow";
     if (ruled === "ask") return "ask";
-    return configured ?? "ask";
+    if (configured) return configured;
+    // Read-only tools are safe to run without prompting. This includes MCP
+    // tools annotated readOnly and the lazily activated tool_search helper.
+    return readOnly ? "allow" : "ask";
   }
 
   /** Remember the approved action for the rest of this session. */

@@ -6,7 +6,6 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -136,12 +135,14 @@ export class CheckpointManager implements CheckpointSink {
 
   beginTurn(input: string): void {
     const label = input.trim().replace(/\s+/g, " ").slice(0, 80);
-    this.create("auto", label, false);
+    const checkpoint = this.create("auto", label, false);
     // Snapshot the whole work tree in the background while the model request
     // runs. Mutating tools await this before they touch a file.
     this.pending = this.shadow
       .snapshot()
-      .then(() => undefined)
+      .then((tree) => {
+        if (tree) this.session.updateCheckpointShadowTree(checkpoint.id, tree);
+      })
       .catch(() => undefined);
   }
 
@@ -155,7 +156,9 @@ export class CheckpointManager implements CheckpointSink {
   }
 
   manual(label = ""): CheckpointRecord {
-    return this.create("manual", label, false);
+    // A manual checkpoint is an explicit baseline, so capture its tree now
+    // rather than leaving rewinds to the per-file pre-images alone.
+    return this.create("manual", label, false, this.shadow.snapshotSync());
   }
 
   history(limit = 20): CheckpointSummary[] {
@@ -233,9 +236,9 @@ export class CheckpointManager implements CheckpointSink {
     if (!target) throw new Error(`Checkpoint not found: ${id}`);
 
     const warnings: string[] = [];
-    if (!target.gitClean) {
+    if (!target.shadowTree) {
       warnings.push(
-        "The workspace was not a clean git checkout, so bash changes cannot be reverted automatically.",
+        "No work-tree snapshot is available for this checkpoint, so changes made by shell commands could not be reverted.",
       );
     }
 
@@ -251,31 +254,21 @@ export class CheckpointManager implements CheckpointSink {
       }
     }
 
-    // Snapshot current versions of the same paths so this rewind is reversible.
+    // Snapshot the current work tree before restoring so this rewind is
+    // reversible even for files changed by shell commands.
+    const currentTree = this.shadow.snapshotSync();
     const preRewind = this.session.createCheckpoint({
       kind: "rewind",
       label: `before rewind to #${target.id}`,
-      todos: snapshotTodos(),
+      todos: snapshotTodos(this.session.todos),
       gitHead: readGitSnapshot(this.root).head,
       gitClean: false,
+      shadowTree: currentTree,
     });
     const currentImages: CheckpointFile[] = [];
     for (const file of preImages.values()) {
       const captured = this.captureCurrentImage(file.path);
       if (captured) currentImages.push(captured);
-    }
-    // A clean-repo rewind also restores tracked and untracked files touched by
-    // bash. Snapshot those too, so the rewind itself stays reversible.
-    if (target.gitClean && target.gitHead) {
-      const seen = new Set(currentImages.map((file) => file.path));
-      for (const relative of this.gitChangedPaths()) {
-        if (seen.has(relative)) continue;
-        const captured = this.captureCurrentImage(relative);
-        if (captured) {
-          currentImages.push(captured);
-          seen.add(relative);
-        }
-      }
     }
     this.session.updateCheckpointFiles(preRewind.id, currentImages, true);
 
@@ -314,27 +307,16 @@ export class CheckpointManager implements CheckpointSink {
       }
     }
 
-    if (target.gitClean && target.gitHead) {
-      const currentHead = git(this.root, ["rev-parse", "HEAD"]);
-      if (currentHead && currentHead !== target.gitHead) {
-        warnings.push(
-          "Git history changed after this checkpoint; commits were not removed.",
-        );
+    // The shadow tree is the authoritative pre-turn image. Restoring from it
+    // also reverts paths changed by bash that no file tool reported.
+    if (target.shadowTree) {
+      if (!this.shadow.restoreSync(target.shadowTree)) {
+        warnings.push("Could not restore the work-tree snapshot.");
       }
-      const restored = git(this.root, [
-        "restore",
-        `--source=${target.gitHead}`,
-        "--worktree",
-        "--",
-        ".",
-      ]);
-      if (restored === undefined) {
-        warnings.push("Could not restore tracked git changes.");
-      }
-      this.removeNewUntracked(target.createdAt, warnings);
     }
 
-    restoreTodos(target.todos);
+    restoreTodos(target.todos, this.session.todos);
+    this.session.saveTodos();
     this.session.restoreState(
       target.messages,
       target.inputTokens,
@@ -360,16 +342,18 @@ export class CheckpointManager implements CheckpointSink {
     kind: "auto" | "manual",
     label: string,
     partial: boolean,
+    shadowTree?: string,
   ): CheckpointRecord {
     const gitState = readGitSnapshot(this.root);
     const checkpoint = this.session.createCheckpoint({
       kind,
       label,
-      todos: snapshotTodos(),
+      todos: snapshotTodos(this.session.todos),
       files: [],
       gitHead: gitState.head,
       gitClean: gitState.clean,
       partial: partial || !gitState.clean,
+      shadowTree,
     });
     this.current = checkpoint;
     this.captured.clear();
@@ -405,49 +389,6 @@ export class CheckpointManager implements CheckpointSink {
         return { path: relative, existed: false };
       }
       return undefined;
-    }
-  }
-
-  private gitChangedPaths(): string[] {
-    const status = git(this.root, [
-      "status",
-      "--porcelain",
-      "--untracked-files=all",
-    ]);
-    if (!status) return [];
-    const paths = new Set<string>();
-    for (const line of status.split("\n")) {
-      if (line.length < 4) continue;
-      const rest = line.slice(3).trim();
-      if (!rest) continue;
-      const arrow = rest.indexOf(" -> ");
-      paths.add(arrow >= 0 ? rest.slice(arrow + 4) : rest);
-    }
-    return [...paths];
-  }
-
-  private removeNewUntracked(since: number, warnings: string[]): void {
-    const status = git(this.root, [
-      "status",
-      "--porcelain",
-      "--untracked-files=all",
-    ]);
-    if (!status) return;
-    for (const line of status.split("\n")) {
-      if (!line.startsWith("?? ")) continue;
-      const relative = line.slice(3).trim();
-      if (!relative) continue;
-      const absolute = path.join(this.root, relative);
-      try {
-        if (statSync(absolute).mtimeMs <= since) continue;
-        rmSync(absolute, { force: true });
-      } catch (error) {
-        warnings.push(
-          `Could not remove ${relative}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
     }
   }
 

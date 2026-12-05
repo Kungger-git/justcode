@@ -12,8 +12,13 @@ export interface CommonArgs {
   model: string | undefined;
   baseUrl: string | undefined;
   apiKey: string | undefined;
+  profile: string | undefined;
   yolo: boolean;
   plan: boolean;
+  auto: boolean;
+  worktree: string | undefined;
+  acp: boolean;
+  inline: boolean;
   resume: string | true | undefined;
   continueSession: boolean;
   list: boolean;
@@ -47,8 +52,13 @@ export function createArgs(cwd = process.cwd()): CommonArgs {
     model: undefined,
     baseUrl: undefined,
     apiKey: undefined,
+    profile: undefined,
     yolo: false,
     plan: true,
+    auto: false,
+    worktree: undefined,
+    acp: false,
+    inline: false,
     resume: undefined,
     continueSession: false,
     list: false,
@@ -104,6 +114,11 @@ export function parseArgs(argv: string[], options: ParseOptions = {}): CommonArg
         args.apiKey = argv[++i];
         if (!args.apiKey) throw new Error(`${arg} needs a value.`);
         break;
+      case "--profile":
+      case "-P":
+        args.profile = argv[++i];
+        if (!args.profile) throw new Error(`${arg} needs a value.`);
+        break;
       case "-y":
       case "--yolo":
         args.yolo = true;
@@ -113,6 +128,21 @@ export function parseArgs(argv: string[], options: ParseOptions = {}): CommonArg
         break;
       case "--build":
         args.plan = false;
+        break;
+      case "--auto":
+      case "--auto-approve":
+        args.auto = true;
+        args.plan = false;
+        break;
+      case "--worktree":
+        args.worktree = argv[++i];
+        if (!args.worktree) throw new Error(`${arg} needs a value.`);
+        break;
+      case "--acp":
+        args.acp = true;
+        break;
+      case "--inline":
+        args.inline = true;
         break;
       case "--resume": {
         const next = argv[i + 1];

@@ -1,6 +1,6 @@
 ---
 title: "Security and privacy"
-description: "Workspace confinement, shell timeouts, key handling, and the no-telemetry guarantee."
+description: "Workspace confinement, the bash sandbox, shell timeouts, key handling, and the no-telemetry guarantee."
 category: "Reference"
 order: 4
 ---
@@ -23,6 +23,36 @@ Symlinks are resolved before the check, so a link cannot be used to escape silen
 
 Shell commands run with a timeout (default **120s**) and are killed as a process group when they
 time out or you cancel. A child process cannot outlive the command.
+
+## Bash sandbox
+
+When a helper is available, bash commands run inside an OS sandbox:
+
+- **Linux** uses bubblewrap (`bwrap`). The workspace is bound read-write, the rest of the
+  filesystem is read-only, and `sandbox.network` controls whether the network namespace is
+  shared.
+- **macOS** uses `sandbox-exec` with a generated Seatbelt profile that denies by default and
+  allows the workspace.
+- **Windows is unsandboxed.** justcode still applies the permission policy, but commands are
+  not confined by the OS.
+
+`sandbox.mode` selects the behavior:
+
+| Mode | Behavior |
+| --- | --- |
+| `auto` | Use a helper when present; otherwise run unsandboxed with a one-time notice |
+| `required` | Refuse to run when no helper is available |
+| `off` | Never wrap commands |
+
+`sandbox.writablePaths` adds extra writable locations. The sandbox is defence in depth, not a
+substitute for reviewing commands: it limits filesystem and network reach, not what an allowed
+command does inside the workspace.
+
+## Auto-approval
+
+Auto mode delegates risk classification to a small model. A timeout, provider error, or
+malformed reply fails closed and asks for approval. Explicit `deny` rules and secret-file
+rules are evaluated first and cannot be overridden by the classifier.
 
 ## No telemetry
 

@@ -53,6 +53,99 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     match app.modal.clone() {
         Some(Modal::Permission(permission)) => draw_permission(frame, app, permission),
+        Some(Modal::Question(question)) => draw_question(frame, app, &question),
+        Some(Modal::Confirm(confirm)) => draw_confirm(frame, app, &confirm),
+        Some(Modal::Picker(picker)) => draw_picker(frame, app, &picker),
+        Some(Modal::Help) => draw_help(frame, app),
+        Some(Modal::History) => draw_history(frame, app),
+        None => {}
+    }
+}
+
+pub(crate) fn finalized_count(app: &App) -> usize {
+    let last = app.entries.len().saturating_sub(1);
+    let mut count = 0;
+    for (index, entry) in app.entries.iter().enumerate() {
+        let done = match entry {
+            Entry::Assistant(_) => !(index == last && app.assistant_open),
+            Entry::Reasoning(_) => !(index == last && app.reasoning_open),
+            Entry::Tool(card) => !card.is_running(),
+            _ => true,
+        };
+        if !done {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// Inline mode: keep the composer and the currently streaming entry live while
+/// finalized entries are printed above the viewport into terminal scrollback.
+pub fn draw_inline(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    let theme = app.theme;
+    frame.render_widget(
+        Block::default().style(Style::default().bg(theme.bg).fg(theme.fg)),
+        area,
+    );
+    if area.height < 4 || area.width < 20 {
+        let paragraph =
+            Paragraph::new("Terminal is too small for justcode.\nResize to at least 20x4.")
+                .style(theme.text())
+                .wrap(Wrap { trim: true });
+        frame.render_widget(paragraph, area);
+        return;
+    }
+
+    let composer_height = composer_height(app)
+        .min(area.height.saturating_sub(2))
+        .max(1);
+    let chunks = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(composer_height),
+        Constraint::Length(1),
+    ])
+    .split(area);
+
+    let live_width = chunks[0].width.saturating_sub(4);
+    if live_width > 0 {
+        ensure_cache(app, live_width, chunks[0].height as usize);
+        let finalized = finalized_count(app);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        for entry in app.entry_cache.iter().skip(finalized) {
+            lines.extend(entry.lines.iter().cloned());
+        }
+        let height = chunks[0].height as usize;
+        let start = lines.len().saturating_sub(height);
+        let tail: Vec<Line<'static>> = lines.drain(start..).collect();
+        let view = Rect {
+            x: chunks[0].x + 2,
+            y: chunks[0].y,
+            width: live_width,
+            height: chunks[0].height,
+        };
+        frame.render_widget(
+            Paragraph::new(tail)
+                .style(theme.text())
+                .wrap(Wrap { trim: false }),
+            view,
+        );
+    }
+
+    draw_composer(frame, app, chunks[1]);
+    draw_status(frame, app, chunks[2]);
+
+    if !app.slash_matches().is_empty() {
+        draw_slash_popup(frame, app, chunks[0]);
+    } else if app.mention_query().is_some() && !app.mention_matches().is_empty() {
+        draw_mention_popup(frame, app, chunks[0]);
+    }
+
+    match app.modal.clone() {
+        Some(Modal::Permission(permission)) => draw_permission(frame, app, permission),
+        Some(Modal::Question(question)) => draw_question(frame, app, &question),
+        Some(Modal::Confirm(confirm)) => draw_confirm(frame, app, &confirm),
         Some(Modal::Picker(picker)) => draw_picker(frame, app, &picker),
         Some(Modal::Help) => draw_help(frame, app),
         Some(Modal::History) => draw_history(frame, app),
@@ -288,7 +381,7 @@ fn draw_new_lines_pill(frame: &mut Frame, app: &App, view: Rect) {
 }
 
 /// Rebuild only the parts of the transcript that changed.
-fn ensure_cache(app: &mut App, width: u16, view_height: usize) {
+pub(crate) fn ensure_cache(app: &mut App, width: u16, view_height: usize) {
     if app.cache_width != width {
         app.cache_width = width;
         app.cache_dirty = true;
@@ -966,6 +1059,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let mode_color = match app.mode {
         Mode::Plan => theme.warn,
         Mode::Build => theme.success,
+        Mode::Auto => theme.accent,
     };
     left.push(Span::styled(
         format!(" {} ", app.mode.label()),
@@ -1408,6 +1502,84 @@ fn draw_permission(frame: &mut Frame, app: &App, permission: crate::app::Permiss
         Span::styled(" deny", Style::default().fg(theme.dim)),
     ];
     frame.render_widget(Paragraph::new(Line::from(keys)), chunks[2]);
+}
+
+fn draw_question(frame: &mut Frame, app: &App, question: &crate::app::AskQuestion) {
+    let theme = app.theme;
+    let area = modal_area(frame, 84, 24);
+    frame.render_widget(Clear, area);
+    let footer = if question.multiple {
+        "↑/↓ move · Space toggle · Enter submit · Esc cancel"
+    } else {
+        "↑/↓ move · Enter choose · Esc cancel"
+    };
+    let block = modal_block(theme, "question", footer);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for line in wrap_line(
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                question.question.clone(),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        inner.width as usize,
+        2,
+    ) {
+        lines.push(line);
+    }
+    lines.push(Line::from(""));
+    for (index, option) in question.options.iter().enumerate() {
+        let selected = index == question.selected;
+        let checked = question.checked.get(index).copied().unwrap_or(false);
+        let marker = if question.multiple {
+            if checked { "[x] " } else { "[ ] " }
+        } else if selected {
+            "› "
+        } else {
+            "  "
+        };
+        let color = if selected { theme.accent } else { theme.fg };
+        lines.push(Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(marker.to_string(), Style::default().fg(color)),
+            Span::styled(format!("{}. ", index + 1), Style::default().fg(theme.dim)),
+            Span::styled(option.label.clone(), Style::default().fg(color)),
+            Span::styled(
+                option
+                    .description
+                    .clone()
+                    .map(|description| format!("  {description}"))
+                    .unwrap_or_default(),
+                Style::default().fg(theme.dim),
+            ),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
+}
+
+fn draw_confirm(frame: &mut Frame, app: &App, confirm: &crate::app::Confirm) {
+    let theme = app.theme;
+    let area = modal_area(frame, 72, 9);
+    frame.render_widget(Clear, area);
+    let block = modal_block(theme, "confirm", "y / Enter yes · n / Esc cancel");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = wrap_line(
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                confirm.prompt.clone(),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        inner.width as usize,
+        2,
+    );
+    frame.render_widget(Paragraph::new(lines).style(theme.text()), inner);
 }
 
 fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {

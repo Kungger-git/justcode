@@ -17,6 +17,9 @@ export interface ToolServices {
   subagent?: import("./task.ts").SubagentFactory;
   skills?: import("../skills.ts").SkillRegistry;
   mcp?: unknown;
+  session?: import("../session.ts").Session;
+  askUser?: import("./ask-user.ts").AskUser;
+  onNotice?: (text: string) => void;
 }
 
 export interface ToolContext {

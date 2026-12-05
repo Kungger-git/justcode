@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { atomicWriteFile } from "../atomic.ts";
 import { diffLines } from "../diff.ts";
+import { assertFileHash } from "../hash-anchor.ts";
+import { checkImports } from "../package-check.ts";
 import { resolveWorkspacePath } from "./paths.ts";
 import type { Tool } from "./types.ts";
 import { stringArg } from "./types.ts";
@@ -147,6 +149,11 @@ export const applyPatchTool: Tool = {
     type: "object",
     properties: {
       patch: { type: "string", description: "Patch text in the Begin Patch format" },
+      expectedHashes: {
+        type: "object",
+        description: "Optional map of file path to the sha256 anchor returned by read",
+        additionalProperties: { type: "string" },
+      },
     },
     required: ["patch"],
     additionalProperties: false,
@@ -160,11 +167,18 @@ export const applyPatchTool: Tool = {
   },
   async execute(args, ctx) {
     const files = parsePatch(stringArg(args, "patch"));
+    const expectedHashes =
+      args.expectedHashes &&
+      typeof args.expectedHashes === "object" &&
+      !Array.isArray(args.expectedHashes)
+        ? (args.expectedHashes as Record<string, unknown>)
+        : {};
     const planned: Array<{
       file: PatchFile;
       target: string;
       original: string;
       next: string;
+      warning?: string;
     }> = [];
 
     for (const file of files) {
@@ -183,6 +197,14 @@ export const applyPatchTool: Tool = {
         ctx.services?.fileState?.assertFresh(target, file.path);
       }
       const original = exists ? readFileSync(target, "utf8") : "";
+      if (file.kind !== "add") {
+        const expected = expectedHashes[file.path];
+        assertFileHash(
+          original,
+          typeof expected === "string" ? expected : undefined,
+          file.path,
+        );
+      }
       let next = original;
       if (file.kind === "add") {
         next = file.added.join("\n");
@@ -193,6 +215,20 @@ export const applyPatchTool: Tool = {
         for (const hunk of file.hunks) next = applyHunk(next, hunk);
       }
       planned.push({ file, target, original, next });
+    }
+
+    for (const entry of planned) {
+      if (entry.file.kind === "delete") continue;
+      const importCheck = await checkImports(
+        entry.file.path,
+        entry.original,
+        entry.next,
+        ctx.config,
+        ctx.cwd,
+        { signal: ctx.signal },
+      );
+      if (importCheck.blocked) throw new Error(importCheck.text);
+      entry.warning = importCheck.warning;
     }
 
     const chunks: string[] = [];
@@ -211,6 +247,7 @@ export const applyPatchTool: Tool = {
       } else {
         chunks.push(`Updated ${entry.file.path}.\n${diffLines(entry.original, entry.next)}`);
       }
+      if (entry.warning) chunks.push(entry.warning);
     }
     return chunks.join("\n");
   },

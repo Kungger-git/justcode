@@ -12,7 +12,11 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/models", "List models advertised by the endpoint"),
     ("/sessions", "Browse, resume, or fork saved sessions"),
     ("/plan", "Toggle Plan / Build mode (Plan is read-only)"),
-    ("/mode", "Switch between plan and build mode"),
+    (
+        "/auto",
+        "Toggle auto-approval mode (small-model risk checks)",
+    ),
+    ("/mode", "Switch between plan, build, and auto mode"),
     ("/commands", "List custom Markdown commands"),
     ("/yolo", "Toggle auto-approving every tool call"),
     ("/reasoning", "Show or hide model reasoning"),
@@ -21,12 +25,24 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Set reasoning effort (off, low, medium, high, max)",
     ),
     ("/cost", "Show token totals and context usage"),
+    ("/budget", "Show or set hard spend caps"),
+    ("/fallback", "Show or set the model fallback chain"),
+    ("/critic", "Show or set the independent critic"),
+    ("/goal", "Start, inspect, or stop an autonomous goal"),
+    ("/context", "Show the context token breakdown"),
+    ("/btw", "Ask a side question without adding it to history"),
+    ("/rename", "Rename the current session"),
+    ("/delete", "Delete a saved session"),
+    ("/export", "Export a session to Markdown"),
     ("/audit", "Show the audit log for this session"),
     ("/checkpoints", "List checkpoints for this session"),
     ("/checkpoint", "Create a manual checkpoint"),
     ("/rewind", "Pick a checkpoint to restore"),
     ("/tools", "Show available tools and their permissions"),
     ("/skills", "List installed SKILL.md skills"),
+    ("/agents", "List custom subagents in .justcode/agents"),
+    ("/worktree", "List, create, switch, or remove git worktrees"),
+    ("/review", "Review staged or unstaged changes (read-only)"),
     ("/ps", "List background shell jobs"),
     ("/mcp", "Show configured MCP servers"),
     ("/connection", "Re-check the model endpoint"),
@@ -214,8 +230,27 @@ impl App {
                     )
                 }
             }
-            "/sessions" | "/resume" => self.open_sessions(),
+            "/sessions" => self.open_sessions(),
+            "/resume" => {
+                if argument.is_empty() {
+                    self.open_sessions()
+                } else {
+                    self.clear_transcript();
+                    self.new_request(
+                        RequestKind::Plain,
+                        "session.load",
+                        json!({ "id": argument }),
+                    )
+                }
+            }
             "/plan" => self.set_mode(self.next_mode()),
+            "/auto" => {
+                if self.mode == Mode::Auto {
+                    self.set_mode("build")
+                } else {
+                    self.set_mode("auto")
+                }
+            }
             "/mode" => {
                 let mode = if argument.is_empty() {
                     self.next_mode().to_string()
@@ -299,6 +334,143 @@ impl App {
                 )
             }
             "/cost" => self.new_request(RequestKind::Cost, "cost.get", json!({})),
+            "/budget" => {
+                if argument.is_empty() {
+                    return self.new_request(RequestKind::Budget, "budget.get", json!({}));
+                }
+                let mut words = argument.split_whitespace();
+                let scope = words.next().unwrap_or_default();
+                let amount = words.next().unwrap_or_default();
+                let field = match scope {
+                    "session" => "sessionUsd",
+                    "turn" => "turnUsd",
+                    "daily" => "dailyUsd",
+                    _ => {
+                        self.notice(
+                            NoticeKind::Warn,
+                            "Usage: /budget [session|turn|daily] <usd|off>",
+                        );
+                        return Action::None;
+                    }
+                };
+                let value = if amount == "off" || amount == "none" {
+                    json!(null)
+                } else {
+                    match amount.parse::<f64>() {
+                        Ok(parsed) if parsed.is_finite() && parsed >= 0.0 => json!(parsed),
+                        _ => {
+                            self.notice(
+                                NoticeKind::Warn,
+                                "The cap must be a non-negative number of dollars, or off.",
+                            );
+                            return Action::None;
+                        }
+                    }
+                };
+                self.new_request(RequestKind::Budget, "budget.set", json!({ field: value }))
+            }
+            "/fallback" => {
+                if argument.is_empty() {
+                    return self.new_request(RequestKind::Fallback, "fallback.get", json!({}));
+                }
+                let chain: Vec<String> = if argument == "off" || argument == "none" {
+                    Vec::new()
+                } else {
+                    argument
+                        .split(|character: char| character == ',' || character.is_whitespace())
+                        .filter(|entry| !entry.is_empty())
+                        .map(|entry| entry.to_string())
+                        .collect()
+                };
+                self.new_request(
+                    RequestKind::Fallback,
+                    "fallback.set",
+                    json!({ "chain": chain }),
+                )
+            }
+            "/critic" => {
+                if argument.is_empty() {
+                    return self.new_request(RequestKind::Critic, "critic.get", json!({}));
+                }
+                let args = if argument == "off" || argument == "none" {
+                    json!({ "enabled": false })
+                } else {
+                    json!({ "model": argument, "enabled": true })
+                };
+                self.new_request(RequestKind::Critic, "critic.set", args)
+            }
+            "/goal" => {
+                let lower = argument.to_ascii_lowercase();
+                if argument.is_empty() {
+                    return self.new_request(RequestKind::Goal, "goal.get", json!({}));
+                }
+                if lower == "stop" || lower == "cancel" {
+                    return self.new_request(RequestKind::Goal, "goal.stop", json!({}));
+                }
+                if let Some(model) = argument.strip_prefix("model ") {
+                    let model = model.trim();
+                    return self.new_request(
+                        RequestKind::Goal,
+                        "goal.set",
+                        json!({ "judgeModel": model }),
+                    );
+                }
+                if self.busy {
+                    self.notice(NoticeKind::Warn, "Wait for the current request to finish.");
+                    return Action::None;
+                }
+                self.new_request(
+                    RequestKind::Goal,
+                    "goal.start",
+                    json!({ "objective": argument }),
+                )
+            }
+            "/context" => self.new_request(RequestKind::Context, "context.get", json!({})),
+            "/btw" => {
+                if argument.is_empty() {
+                    self.notice(NoticeKind::Warn, "Usage: /btw <side question>");
+                    return Action::None;
+                }
+                self.status = "asking a side question…".to_string();
+                self.new_request(RequestKind::Btw, "btw.ask", json!({ "question": argument }))
+            }
+            "/rename" => {
+                if argument.is_empty() {
+                    self.notice(NoticeKind::Warn, "Usage: /rename <new title>");
+                    return Action::None;
+                }
+                self.new_request(
+                    RequestKind::Rename,
+                    "session.rename",
+                    json!({ "title": argument }),
+                )
+            }
+            "/delete" => {
+                let target = if argument.is_empty() {
+                    self.session.title.clone()
+                } else {
+                    argument.to_string()
+                };
+                let args = if argument.is_empty() {
+                    json!({})
+                } else {
+                    json!({ "id": argument })
+                };
+                self.modal = Some(Modal::Confirm(Confirm {
+                    prompt: format!("Delete session \"{target}\"? This cannot be undone."),
+                    command: "session.delete".to_string(),
+                    args,
+                    kind: RequestKind::Delete,
+                }));
+                Action::None
+            }
+            "/export" => {
+                let mut args = json!({});
+                if !argument.is_empty() {
+                    args = json!({ "path": argument });
+                }
+                self.new_request(RequestKind::Export, "session.export", args)
+            }
             "/audit" => self.new_request(RequestKind::Audit, "audit.list", json!({ "limit": 50 })),
             "/checkpoints" => self.new_request(
                 RequestKind::Checkpoints,
@@ -335,8 +507,93 @@ impl App {
                 self.new_request(RequestKind::Tools, "tools.list", json!({}))
             }
             "/skills" => self.new_request(RequestKind::Skills, "skills.list", json!({})),
+            "/agents" => self.new_request(RequestKind::Agents, "agents.list", json!({})),
+            "/worktree" => {
+                let words: Vec<&str> = argument.split_whitespace().collect();
+                let action = words.first().copied().unwrap_or("list");
+                match action {
+                    "list" => self.new_request(RequestKind::Worktrees, "worktree.list", json!({})),
+                    "new" => {
+                        let Some(name) = words.get(1) else {
+                            self.notice(NoticeKind::Info, "Usage: /worktree new <name> [base]");
+                            return Action::None;
+                        };
+                        self.new_request(
+                            RequestKind::Plain,
+                            "worktree.new",
+                            json!({ "name": name, "base": words.get(2) }),
+                        )
+                    }
+                    "switch" => {
+                        let Some(name) = words.get(1) else {
+                            self.notice(NoticeKind::Info, "Usage: /worktree switch <name>");
+                            return Action::None;
+                        };
+                        self.new_request(
+                            RequestKind::Plain,
+                            "worktree.switch",
+                            json!({ "name": name }),
+                        )
+                    }
+                    "remove" => {
+                        let Some(name) = words.get(1) else {
+                            self.notice(
+                                NoticeKind::Info,
+                                "Usage: /worktree remove <name> [--force]",
+                            );
+                            return Action::None;
+                        };
+                        self.new_request(
+                            RequestKind::Plain,
+                            "worktree.remove",
+                            json!({ "name": name, "force": words.contains(&"--force") }),
+                        )
+                    }
+                    _ => {
+                        self.notice(
+                            NoticeKind::Warn,
+                            "Usage: /worktree [list|new|switch|remove] ...",
+                        );
+                        Action::None
+                    }
+                }
+            }
+            "/review" => {
+                let words: Vec<&str> = argument.split_whitespace().collect();
+                let staged = words
+                    .iter()
+                    .any(|word| *word == "--staged" || *word == "staged");
+                let base = match words.iter().position(|word| *word == "base") {
+                    Some(index) => words.get(index + 1).copied().unwrap_or(""),
+                    None => words
+                        .iter()
+                        .find(|word| !word.starts_with("--") && **word != "staged")
+                        .copied()
+                        .unwrap_or(""),
+                };
+                self.new_request(
+                    RequestKind::Plain,
+                    "review.start",
+                    json!({ "staged": staged, "base": base }),
+                )
+            }
             "/ps" => self.new_request(RequestKind::Jobs, "ps.list", json!({})),
-            "/mcp" => self.new_request(RequestKind::Mcp, "mcp.list", json!({})),
+            "/mcp" => {
+                let words: Vec<&str> = argument.split_whitespace().collect();
+                if words.len() >= 3 && (words[0] == "enable" || words[0] == "disable") {
+                    self.new_request(
+                        RequestKind::McpToggle,
+                        "mcp.tool.set",
+                        json!({
+                            "server": words[1],
+                            "tool": words[2],
+                            "enabled": words[0] == "enable",
+                        }),
+                    )
+                } else {
+                    self.new_request(RequestKind::Mcp, "mcp.list", json!({}))
+                }
+            }
             "/connection" => {
                 self.connection = Connection::Checking;
                 self.new_request(RequestKind::Plain, "connection.check", json!({}))
@@ -419,6 +676,7 @@ impl App {
         match self.mode.next() {
             Mode::Plan => "plan",
             Mode::Build => "build",
+            Mode::Auto => "auto",
         }
     }
 
@@ -426,7 +684,7 @@ impl App {
         let Some(mode) = Mode::from_name(mode) else {
             self.notice(
                 NoticeKind::Warn,
-                format!("Unknown mode \"{mode}\". Use plan or build."),
+                format!("Unknown mode \"{mode}\". Use plan, build, or auto."),
             );
             return Action::None;
         };
@@ -434,6 +692,7 @@ impl App {
         let canonical = match mode {
             Mode::Plan => "plan",
             Mode::Build => "build",
+            Mode::Auto => "auto",
         };
         self.new_request(RequestKind::Plain, "mode.set", json!({ "mode": canonical }))
     }

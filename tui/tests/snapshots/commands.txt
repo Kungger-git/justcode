@@ -35,7 +35,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
   ╭ commands ────────────────────────────────────────────────────╮
   │ /model           Switch the active model                     │apped at 30s so a bad header cannot stall the agent,
   │ /models          List models advertised by the endpoint      │
-  │ /mode            Switch between plan and build mode          │
+  │ /mode            Switch between plan, build, and auto mode   │
   │ /mouse           Toggle terminal mouse capture               │
   ╰──────────────────────────────────────────────────────────────╯
 ╭ message ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮

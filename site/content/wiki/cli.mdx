@@ -15,7 +15,10 @@ justcode --cli -c                      # continue the latest session in this dir
 justcode --cli --resume ses_abc123     # resume a specific session
 justcode --cli --plan "refactor?"      # start read-only (the default)
 justcode --cli --build "fix it"        # allow writes and commands after approval
+justcode --cli --auto "run the tests"  # classify and auto-approve low-risk calls
 justcode --cli -y "format the repo"    # auto-approve tools (careful)
+justcode --cli --worktree feature      # start in a named git worktree
+justcode --acp                         # ACP server for editor integrations
 ```
 
 ## Flags
@@ -25,8 +28,12 @@ justcode --cli -y "format the repo"    # auto-approve tools (careful)
 | `--verbose` | Show full tool output |
 | `--reasoning` | Show the reasoning stream |
 | `--reasoning-effort <level>` | `none`, `minimal`, `low`, `medium`, `high`, `max` |
+| `-P`, `--profile <name>` | Apply a named endpoint/key/model profile |
 | `--build` | Start in build mode; writes, edits, and bash ask first |
 | `--plan` | Start in read-only plan mode (the default) |
+| `--auto`, `--auto-approve` | Start in auto mode; classify low-risk tool calls |
+| `--worktree <name>` | Start in an existing git worktree |
+| `--acp` | Run as an Agent Client Protocol server over stdio |
 | `-y`, `--yolo` | Auto-approve all tools |
 | `--list` | List saved sessions |
 | `-h`, `--help` | Show help |
@@ -51,6 +58,9 @@ pipes:
 justcode --cli -p "list the files that import session.ts" > imports.txt
 ```
 
+The TUI binary forwards `justcode -p …` to this CLI instead of opening the full-screen
+interface, so the same flags work from either entry point.
+
 <Callout type="warn" title="Non-interactive runs cannot prompt">
 If a tool needs approval in a script, add `--yolo` or set the relevant permission to `allow` in the
 config. Otherwise the tool is denied.
@@ -60,3 +70,26 @@ config. Otherwise the tool is denied.
 
 The CLI shares sessions with the TUI. `-c` continues the latest session in the current directory;
 `--resume <id>` opens a specific one. See [Sessions and compaction](/wiki/sessions-and-compaction/).
+
+## ACP server
+
+`--acp` turns the process into an [Agent Client Protocol](https://agentclientprotocol.com/)
+server instead of a terminal interface. It reads newline-delimited JSON-RPC 2.0 from stdin and
+writes only JSON-RPC to stdout, so editors such as Zed and JetBrains can drive it directly.
+Sessions support `initialize`, `session/new`, `session/load`, `session/prompt`,
+`session/cancel`, `session/set_mode`, and `session/close`. Streaming text, reasoning, tool
+calls, and results are sent as `session/update` notifications; approvals use
+`session/request_permission`. The server starts in build mode unless you pass `--plan` or
+`--auto`.
+
+Zed reads external agents from `agent_servers` in `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "justcode": { "command": "justcode", "args": ["--acp"] }
+  }
+}
+```
+
+JetBrains AI Assistant accepts the same command as an external ACP agent.

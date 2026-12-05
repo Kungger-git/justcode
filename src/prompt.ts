@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { configDir } from "./config.ts";
 import type { Config } from "./config.ts";
 
 const MAX_INSTRUCTIONS = 16 * 1024;
@@ -17,26 +18,62 @@ function readIfPresent(file: string): string | undefined {
   }
 }
 
-function instructionFiles(cwd: string): string[] {
-  const names = [
-    "JUSTCODE.md",
-    "AGENTS.md",
-    "CLAUDE.md",
-    path.join(".justcode", "instructions.md"),
-  ];
+const INSTRUCTION_NAMES = [
+  "AGENTS.md",
+  "AGENTS.local.md",
+  "JUSTCODE.md",
+  "CLAUDE.md",
+  path.join(".justcode", "instructions.md"),
+];
+
+/**
+ * Instruction files, outermost first so a nested AGENTS.md can refine a
+ * repository-wide one. Global files live next to the justcode config.
+ */
+export function instructionFiles(cwd: string): string[] {
   const results: string[] = [];
-  let current = cwd;
-  for (let depth = 0; depth < 6; depth++) {
-    for (const name of names) {
-      const file = path.join(current, name);
-      if (existsSync(file)) results.push(file);
-      if (results.length >= 4) return results;
+  const seen = new Set<string>();
+  const add = (file: string): void => {
+    if (!existsSync(file)) return;
+    const key = path.resolve(file);
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(file);
+  };
+
+  for (const dir of [configDir(), path.join(homedir(), ".justcode")]) {
+    for (const name of ["AGENTS.md", "AGENTS.local.md"]) {
+      add(path.join(dir, name));
     }
+  }
+
+  const dirs: string[] = [];
+  const home = path.resolve(homedir());
+  let current = cwd;
+  for (let depth = 0; depth < 32; depth++) {
+    dirs.push(current);
     const parent = path.dirname(current);
-    if (parent === current || current === homedir()) break;
+    if (parent === current || current === home) break;
     current = parent;
   }
+  for (const dir of dirs.reverse()) {
+    for (const name of INSTRUCTION_NAMES) add(path.join(dir, name));
+  }
   return results;
+}
+
+/** Cheap fingerprint used to invalidate the cached system prompt. */
+export function instructionsSignature(cwd: string): string {
+  return instructionFiles(cwd)
+    .map((file) => {
+      try {
+        const stat = statSync(file);
+        return `${file}:${stat.mtimeMs}:${stat.size}`;
+      } catch {
+        return file;
+      }
+    })
+    .join("|");
 }
 
 function isGitRepo(cwd: string): boolean {
@@ -69,11 +106,13 @@ export function buildSystemPrompt(
       "## Working style",
       "- Be direct and concise. No preamble, no filler, no restating the question.",
       "- Read a file before editing it. Never invent file contents or claim to have run something you did not run.",
+      "- read returns a sha256 anchor. Pass it as expectedHash to edit/write to prove the file has not changed since you read it.",
       "- Match the existing code style, naming, and formatting.",
       "- Prefer edit or multiedit for changes to existing files; use write only for new files or full rewrites.",
       "- Use grep, glob, and ls instead of shell find/grep when possible.",
       "- After changing code, run the relevant tests, type check, or build when practical.",
       "- Do not commit, push, rewrite git history, or install packages unless the user asks.",
+      "- Before importing or installing a package, verify that it exists. Never invent package names.",
       "- Do not run destructive commands (rm -rf, git reset --hard, force pushes) without explicit confirmation.",
       "- If a request is genuinely ambiguous, ask one short question before acting.",
       "- When you finish, summarize what changed and what the user should verify.",
@@ -83,16 +122,26 @@ export function buildSystemPrompt(
   sections.push(
     [
       "## Tools",
-      "- read: read files with line numbers. Use offset/limit for large files.",
-      "- write: create or fully replace a file.",
-      "- edit: replace an exact string in a file.",
-      "- multiedit: several exact replacements in one file.",
+      "- read: read files with line numbers and sha256 anchors. Use offset/limit for large files.",
+      "- write: create or fully replace a file; accepts expectedHash.",
+      "- edit: replace an exact string in a file; accepts expectedHash and an optional region anchor.",
+      "- multiedit: several exact replacements in one file; accepts expectedHash.",
+      "- apply_patch: apply a unified patch to one or more files; accepts expectedHashes per path.",
       "- bash: run a shell command in the working directory.",
+      "- bash_output: read output from a background bash job.",
+      "- bash_kill: stop a background bash job.",
       "- grep: search file contents.",
       "- glob: find files by pattern.",
       "- ls: list a directory.",
+      "- webfetch: fetch a public URL and return readable text.",
+      "- websearch: search the web when configured.",
+      "- skill: load a specialized workflow from a SKILL.md file.",
+      "- task: run a focused read-only investigation in a fresh context.",
       "- todo: keep a short task list during multi-step work.",
+      "- ask_user: ask the user a multiple-choice question when a decision needs their input.",
+      "- tool_search: find additional MCP tools when many are configured.",
       "Tool results are authoritative. If a tool fails, read the error and adjust instead of guessing.",
+      "If a call is rejected for malformed arguments, reissue it as one JSON object with every required field. Do not wrap native tool calls in prose.",
     ].join("\n"),
   );
 

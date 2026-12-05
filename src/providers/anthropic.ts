@@ -11,6 +11,7 @@ import {
 } from "./http.ts";
 import { endpoint } from "./types.ts";
 import type { AdapterOptions, AdapterRequest, ProviderAdapter } from "./types.ts";
+import { fetchWithProxy } from "../proxy.ts";
 
 interface AnthropicBlock {
   type: string;
@@ -118,6 +119,28 @@ function anthropicMessages(
   return { system: system.join("\n\n"), messages: output };
 }
 
+function thinkingBudget(
+  effort: string | undefined,
+  maxTokens: number,
+): number | undefined {
+  if (!effort || effort === "none") return undefined;
+  const requested =
+    effort === "minimal"
+      ? 1024
+      : effort === "low"
+        ? 2048
+        : effort === "medium"
+          ? 4096
+          : effort === "high"
+            ? 8192
+            : 16_000;
+  // Anthropic requires max_tokens to exceed the thinking budget, and a
+  // budget below 1024 is rejected.
+  const limit = maxTokens - 1024;
+  if (limit < 1024) return undefined;
+  return Math.min(requested, limit);
+}
+
 export class AnthropicAdapter implements ProviderAdapter {
   kind = "anthropic" as const;
   private options: AdapterOptions;
@@ -147,21 +170,55 @@ export class AnthropicAdapter implements ProviderAdapter {
       request.messages,
       this.options.roundTripReasoning !== false,
     );
+    const maxTokens = this.options.maxTokens;
     const body: Record<string, unknown> = {
       model: request.model ?? this.options.model,
-      max_tokens: this.options.maxTokens,
+      max_tokens: maxTokens,
       temperature: this.options.temperature,
       messages: converted.messages,
       stream,
     };
-    if (converted.system) body.system = converted.system;
+    if (converted.system) {
+      body.system = [
+        {
+          type: "text",
+          text: converted.system,
+          cache_control: { type: "ephemeral" },
+        },
+      ];
+    }
+    const budget = thinkingBudget(this.options.reasoningEffort, maxTokens);
+    if (budget !== undefined) {
+      body.thinking = { type: "enabled", budget_tokens: budget };
+      // Anthropic requires temperature=1 while extended thinking is enabled.
+      body.temperature = 1;
+    }
     if (request.tools?.length) {
-      body.tools = request.tools.map((tool) => ({
-        name: tool.function.name,
-        description: tool.function.description,
-        input_schema: tool.function.parameters,
-      }));
+      body.tools = request.tools.map((tool, index) => {
+        const convertedTool: Record<string, unknown> = {
+          name: tool.function.name,
+          description: tool.function.description,
+          input_schema: tool.function.parameters,
+        };
+        // Cache the tool block alongside the system prompt.
+        if (index === request.tools!.length - 1) {
+          convertedTool.cache_control = { type: "ephemeral" };
+        }
+        return convertedTool;
+      });
       body.tool_choice = { type: "auto" };
+    }
+    // Mark the newest user text block as a cache breakpoint.
+    for (let index = converted.messages.length - 1; index >= 0; index--) {
+      const message = converted.messages[index];
+      if (message.role !== "user" || !Array.isArray(message.content)) continue;
+      const content = message.content as Array<Record<string, unknown>>;
+      for (let block = content.length - 1; block >= 0; block--) {
+        if (content[block]?.type === "text") {
+          content[block].cache_control = { type: "ephemeral" };
+          return body;
+        }
+      }
     }
     return body;
   }
@@ -172,7 +229,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     try {
       let response: Response;
       try {
-        response = await fetch(messagesEndpoint(this.options.baseUrl), {
+        response = await fetchWithProxy(messagesEndpoint(this.options.baseUrl), {
           method: "POST",
           headers: this.headers(),
           body: JSON.stringify(this.body(request, true)),
@@ -234,11 +291,15 @@ export class AnthropicAdapter implements ProviderAdapter {
             | undefined;
           const usage = message?.usage;
           if (usage) {
+            const cacheRead = usage.cache_read_input_tokens ?? 0;
+            const cacheWrite = usage.cache_creation_input_tokens ?? 0;
+            const prompt = (usage.input_tokens ?? 0) + cacheRead + cacheWrite;
             result.usage = {
               input_tokens: usage.input_tokens,
               output_tokens: usage.output_tokens,
-              prompt_tokens: usage.input_tokens,
+              prompt_tokens: prompt,
               completion_tokens: usage.output_tokens,
+              total_tokens: prompt + (usage.output_tokens ?? 0),
               cache_creation_input_tokens: usage.cache_creation_input_tokens,
               cache_read_input_tokens: usage.cache_read_input_tokens,
               prompt_tokens_details: {
@@ -355,7 +416,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     body.stream = false;
     let response: Response;
     try {
-      response = await fetch(messagesEndpoint(this.options.baseUrl), {
+      response = await fetchWithProxy(messagesEndpoint(this.options.baseUrl), {
         method: "POST",
         headers: this.headers("application/json"),
         body: JSON.stringify(body),
@@ -382,7 +443,7 @@ export class AnthropicAdapter implements ProviderAdapter {
   async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
     let response: Response;
     try {
-      response = await fetch(endpoint(this.options.baseUrl, "models"), {
+      response = await fetchWithProxy(endpoint(this.options.baseUrl, "models"), {
         headers: this.headers("application/json"),
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])

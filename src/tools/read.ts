@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
+import { formatHash, hashContent, hashRegion } from "../hash-anchor.ts";
 import type { ImageAttachment } from "../types.ts";
 import { resolveWorkspacePath } from "./paths.ts";
 import type { Tool, ToolOutput } from "./types.ts";
@@ -39,33 +40,43 @@ function visionUnavailable(ctx: Parameters<Tool["execute"]>[1]): boolean {
   return model !== undefined && model.capabilities.vision === false;
 }
 
-function renderText(buffer: Buffer, offset: number, limit: number): string {
+function renderText(
+  buffer: Buffer,
+  offset: number,
+  limit: number,
+  requested: string,
+): string {
   const text = buffer.toString("utf8");
   const lines = text.split(/\r?\n/);
   const total = lines.length;
+  const fullHash = hashContent(buffer);
+  const header = `${formatHash(fullHash)}  ${requested}`;
   if (offset > total) {
-    return `File has ${total} lines; offset ${offset} is past the end.`;
+    return `${header}\nFile has ${total} lines; offset ${offset} is past the end.`;
   }
   const slice = lines.slice(offset - 1, offset - 1 + limit);
-  const width = String(offset + slice.length - 1).length;
+  const last = offset + slice.length - 1;
+  const region = last >= offset ? `  lines ${offset}-${last}: ${formatHash(hashRegion(text, offset, last))}` : "";
+  const width = String(last).length;
   let output = slice
     .map((line, index) => `${String(offset + index).padStart(width, " ")}→${line}`)
     .join("\n");
-  if (offset + slice.length - 1 < total) {
-    output += `\n… ${total - (offset + slice.length - 1)} more lines. Continue with offset=${offset + slice.length}.`;
+  if (last < total) {
+    output += `\n… ${total - last} more lines. Continue with offset=${last + 1}.`;
   }
   if (output.length > MAX_OUTPUT) {
     output = `${output.slice(0, MAX_OUTPUT)}\n… output truncated at ${MAX_OUTPUT} characters.`;
   }
-  return output === "" ? "(file is empty)" : output;
+  return `${header}${region}\n${output === "" ? "(file is empty)" : output}`;
 }
 
 export const readTool: Tool = {
   name: "read",
   description:
-    "Read the contents of a file. Returns numbered lines. Use offset and limit for large files. " +
-    "Always read a file before editing it. Paths are relative to the working directory. " +
-    "Image files are returned to vision-capable models.",
+    "Read the contents of a file. Returns a sha256 anchor, numbered lines, and an anchor for the " +
+    "returned region. Pass the anchor to edit/write as expectedHash to prove you edited the " +
+    "version you read. Use offset and limit for large files. Always read a file before editing it. " +
+    "Paths are relative to the working directory. Image files are returned to vision-capable models.",
   readOnly: true,
   parameters: {
     type: "object",
@@ -128,6 +139,6 @@ export const readTool: Tool = {
 
     const offset = Math.max(1, Math.floor(numberArg(args, "offset", 1)));
     const limit = Math.min(5000, Math.max(1, Math.floor(numberArg(args, "limit", 2000))));
-    return renderText(buffer, offset, limit);
+    return renderText(buffer, offset, limit, requested);
   },
 };

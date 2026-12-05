@@ -1,6 +1,6 @@
 ---
 title: "Tools and permissions"
-description: "What the agent can do, when it asks, how plan and build modes change the policy, and where writes are confined."
+description: "What the agent can do, when it asks, how plan, build, and auto modes change the policy, and where writes are confined."
 category: "Using justcode"
 order: 5
 ---
@@ -9,17 +9,39 @@ order: 5
 
 | Tool | Purpose | Default permission |
 | --- | --- | --- |
-| `read` | Read files with line numbers | allow |
-| `write` | Create or overwrite a file | ask |
-| `edit` | Exact-string replacement with a diff | ask |
-| `multiedit` | Several replacements in one file | ask |
+| `read` | Read files with line numbers and sha256 anchors | allow |
+| `write` | Create or overwrite a file; accepts `expectedHash` | ask |
+| `edit` | Exact-string replacement with a diff; accepts `expectedHash` | ask |
+| `multiedit` | Several replacements in one file; accepts `expectedHash` | ask |
+| `apply_patch` | Add, update, and delete files atomically; accepts `expectedHashes` | ask |
 | `bash` | Run a shell command (timeout, process-group kill) | ask |
+| `bash_output` | Read output from a background job | allow |
+| `bash_kill` | Stop a background job | ask |
 | `grep` | Search file contents | allow |
 | `glob` | Find files by pattern | allow |
 | `ls` | List a directory | allow |
+| `webfetch` | Fetch a public URL and return readable text | allow |
+| `websearch` | Search the web when configured | allow |
 | `todo` | Keep a short task list | allow |
+| `ask_user` | Ask a multiple-choice question (also in plan mode) | allow |
+| `skill` | Load a `SKILL.md` workflow | allow |
+| `task` | Run a read-only subagent, optionally a named custom agent | allow |
+| `mcp__*` | Tools exposed by configured MCP servers | from MCP annotations |
 
 When a tool needs approval you can allow it once, allow it for the session, or deny it.
+
+## Secret files
+
+Credential-looking paths are denied by default, even with `--yolo` enabled: `.env*`,
+`*.pem`, `.ssh/*`, `id_rsa`, and `id_ed25519`, including nested paths. The rules live in
+`permissionRules`; a `deny` always beats an `allow`.
+
+## Asking the user
+
+The `ask_user` tool presents a multiple-choice question and waits for the answer. It is
+read-only, so the model can use it in plan mode when a decision genuinely needs input.
+Interactive CLI and TUI sessions show a picker; non-interactive runs return a tool error
+instead of blocking.
 
 ![Permission dialog with a diff preview](/screenshots/permission.png)
 
@@ -29,16 +51,65 @@ When a tool needs approval you can allow it once, allow it for the session, or d
 | --- | --- |
 | `plan` | The default. Blocks every non-read-only tool |
 | `build` | Follows the per-tool policy above; writes, edits, and bash ask first |
+| `auto` | Classifies ask-level calls with a small model and auto-approves low risk |
 
 `--yolo` (or `/yolo`) is a separate toggle that skips prompts entirely.
 
 Switch modes with <KeyCap>Shift</KeyCap>+<KeyCap>Tab</KeyCap>, the `/mode` command, or the
-`--plan` and `--build` flags. `Shift+Tab` toggles Plan/Build directly.
+`--plan`, `--build`, and `--auto` flags. `Shift+Tab` cycles Plan → Build → Auto.
+
+### Auto mode
+
+Auto mode asks the configured small model to rate each candidate tool call. Only calls at
+or below `autoApprove.maxRisk` run without a prompt. Deny rules and secret-file rules
+always win, and a timeout, error, or malformed classifier response falls back to asking.
+Limit the surface with `autoApprove.tools`; the default is `["bash"]`.
+
+```json
+{
+  "autoApprove": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "timeoutMs": 4000,
+    "maxRisk": "low",
+    "tools": ["bash"]
+  }
+}
+```
+
+### Bash sandbox
+
+Bash commands are wrapped by bubblewrap on Linux and Seatbelt on macOS when the helper is
+installed. The workspace is writable and the rest of the filesystem is read-only. Network
+access follows `sandbox.network` (default `true`). With `mode: "auto"` justcode falls back
+to an unsandboxed run and shows a one-time notice; `mode: "required"` fails closed; and
+`mode: "off"` never wraps. **Windows is unsandboxed.**
 
 <Callout type="warn" title="YOLO">
 `--yolo` (or `/yolo`) skips prompts. Use it in containers, throwaway checkouts, or scripts where
 you have already decided the agent may act.
 </Callout>
+
+## Custom subagents
+
+Markdown files in `.justcode/agents/` (project) or the global justcode config directory
+define named read-only subagents. Nested folders become names such as `team/reviewer`,
+and project agents override global ones.
+
+```markdown
+---
+description: Reviews a diff for correctness and security issues
+model: deepseek/deepseek-v4.1-flash-1017
+tools: read, grep, glob
+concurrency: 2
+max_iterations: 12
+---
+
+You are a careful reviewer. Report findings only; never edit files.
+```
+
+`tools` selects from the read-only tool set. `concurrency` caps how many instances of that
+agent run at once, and `agents.maxConcurrency` caps all child agents together. The `task`
+tool picks an agent by name with its `agent` parameter; `/agents` lists what was found.
 
 ## Workspace confinement
 
@@ -48,6 +119,36 @@ Symlinks are resolved before the check, so a link cannot be used to escape the w
 ```json
 {
   "allowOutsideWorkspace": false
+}
+```
+
+## Hash anchors
+
+`read` returns a `sha256` anchor for the whole file and for the lines it printed. Pass the
+whole-file anchor as `expectedHash` to `edit`, `multiedit`, or `write`, or the region anchor
+as `region` to `edit` or `multiedit`. The edit is rejected if the file or region changed
+after it was read. `apply_patch` accepts a map of path to anchor as `expectedHashes`.
+Existing stale-read checks still apply; anchors add an explicit proof of the version you
+targeted.
+
+## Package checks
+
+Before a package install runs, justcode asks the relevant registry whether each package
+exists. Missing packages block the command by default; registry or network failures only
+warn. Newly added imports in `edit`, `multiedit`, `write`, and `apply_patch` are checked
+against the manifest and the registry, but only warn by default. Configure the behavior
+with `packageCheck`:
+
+```json
+{
+  "packageCheck": {
+    "enabled": true,
+    "installMode": "block",
+    "importMode": "warn",
+    "onNetworkError": "warn",
+    "timeoutMs": 5000,
+    "cacheTtlMs": 86400000
+  }
 }
 ```
 
@@ -67,14 +168,42 @@ Override the defaults in `justcode.json`:
     "glob": "allow",
     "grep": "allow",
     "ls": "allow",
+    "webfetch": "allow",
+    "websearch": "allow",
     "todo": "allow",
+    "skill": "allow",
+    "task": "allow",
+    "bash_output": "allow",
     "write": "ask",
     "edit": "ask",
     "multiedit": "ask",
-    "bash": "ask"
+    "apply_patch": "ask",
+    "bash": "ask",
+    "bash_kill": "ask"
   }
 }
 ```
+
+## MCP tool filters
+
+Each MCP server can expose only part of its tool list:
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "transport": "stdio",
+      "command": "docs-mcp",
+      "enabledTools": ["search", "read"],
+      "disabledTools": ["delete_page"]
+    }
+  }
+}
+```
+
+`enabledTools` acts as an allowlist when non-empty. `disabledTools` always wins. In the
+TUI or CLI, `/mcp enable <server> <tool>` and `/mcp disable <server> <tool>` change the
+running session's filters; `/mcp` lists each tool and marks disabled ones.
 
 ## Scripts and CI
 

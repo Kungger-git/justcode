@@ -187,3 +187,147 @@ test("parses .env quoting, export, and comments", () => {
   assert.equal(values.EMPTY, "");
   assert.equal("NOT" in values, false);
 });
+
+test("named profiles set the endpoint, key, and model", () => {
+  const { home, cwd } = setup();
+  write(
+    path.join(home, ".config", "justcode", "config.json"),
+    JSON.stringify({
+      profile: "work",
+      profiles: {
+        work: {
+          baseUrl: "https://work.example/v1/",
+          apiKey: "work-key",
+          model: "work-model",
+          provider: "anthropic",
+        },
+      },
+    }),
+  );
+
+  const config = loadConfig(cwd, { home, env: {} });
+  assert.equal(config.baseUrl, "https://work.example/v1");
+  assert.equal(config.apiKey, "work-key");
+  assert.equal(config.model, "work-model");
+  assert.equal(config.provider, "anthropic");
+});
+
+test("JUSTCODE_PROFILE selects a profile and the environment still wins", () => {
+  const { home, cwd } = setup();
+  write(
+    path.join(cwd, "justcode.json"),
+    JSON.stringify({
+      profiles: {
+        fast: { baseUrl: "https://fast.example/v1", model: "fast-model" },
+      },
+    }),
+  );
+
+  const selected = loadConfig(cwd, { home, env: { JUSTCODE_PROFILE: "fast" } });
+  assert.equal(selected.baseUrl, "https://fast.example/v1");
+  assert.equal(selected.model, "fast-model");
+
+  const overridden = loadConfig(cwd, {
+    home,
+    env: { JUSTCODE_PROFILE: "fast", JUSTCODE_MODEL: "env-model" },
+  });
+  assert.equal(overridden.model, "env-model");
+});
+
+test("an unknown profile is a clear error", () => {
+  const { home, cwd } = setup();
+  write(path.join(cwd, "justcode.json"), JSON.stringify({ profile: "missing", profiles: {} }));
+  assert.throws(() => loadConfig(cwd, { home, env: {} }), /Unknown profile "missing"/);
+});
+
+test("bell is parsed from config and the environment", () => {
+  const { home, cwd } = setup();
+  assert.equal(defaultConfig().bell, false);
+
+  write(path.join(cwd, "justcode.json"), JSON.stringify({ bell: true }));
+  assert.equal(loadConfig(cwd, { home, env: {} }).bell, true);
+
+  assert.equal(loadConfig(cwd, { home, env: { JUSTCODE_BELL: "1" } }).bell, true);
+});
+
+test("MCP servers accept per-tool enable and disable lists", () => {
+  const { home, cwd } = setup();
+  write(
+    path.join(cwd, "justcode.json"),
+    JSON.stringify({
+      mcpServers: {
+        fake: {
+          transport: "stdio",
+          command: "node",
+          enabledTools: ["echo"],
+          disabledTools: ["danger"],
+        },
+      },
+    }),
+  );
+  const config = loadConfig(cwd, { home, env: {} });
+  assert.deepEqual(config.mcpServers.fake.enabledTools, ["echo"]);
+  assert.deepEqual(config.mcpServers.fake.disabledTools, ["danger"]);
+});
+
+test("new feature sections have safe defaults", () => {
+  const config = defaultConfig();
+  assert.deepEqual(config.fallback.chain, []);
+  assert.equal(config.fallback.onProviderError, true);
+  assert.equal(config.critic.enabled, false);
+  assert.equal(config.critic.model, undefined);
+  assert.equal(config.toolRepair.enabled, true);
+  assert.equal(config.toolRepair.nudgeRetries, 2);
+  assert.equal(config.budget.sessionUsd, undefined);
+  assert.equal(config.budget.unknownPricing, "block");
+  assert.equal(config.goal.judgeModel, undefined);
+  assert.equal(config.packageCheck.installMode, "block");
+  assert.equal(config.packageCheck.importMode, "warn");
+});
+
+test("new feature sections validate and merge", () => {
+  const { home, cwd } = setup();
+  write(
+    path.join(cwd, "justcode.json"),
+    JSON.stringify({
+      fallback: { chain: ["openai/gpt-4.1", "anthropic/claude-sonnet-4"], escalateAfter: 3 },
+      critic: { enabled: true, model: "anthropic/claude-sonnet-4", on: ["tests"] },
+      toolRepair: { enabled: false, nudgeRetries: 0 },
+      budget: { sessionUsd: 5, turnUsd: 0.5, unknownPricing: "warn" },
+      goal: { judgeModel: "openai/gpt-4.1", maxIterations: 4 },
+      packageCheck: { enabled: false, registries: { npm: "https://example.test/" } },
+    }),
+  );
+  const config = loadConfig(cwd, { home, env: {} });
+  assert.deepEqual(config.fallback.chain, ["openai/gpt-4.1", "anthropic/claude-sonnet-4"]);
+  assert.equal(config.fallback.escalateAfter, 3);
+  assert.equal(config.critic.enabled, true);
+  assert.deepEqual(config.critic.on, ["tests"]);
+  assert.equal(config.toolRepair.enabled, false);
+  assert.equal(config.budget.sessionUsd, 5);
+  assert.equal(config.budget.unknownPricing, "warn");
+  assert.equal(config.goal.maxIterations, 4);
+  assert.equal(config.packageCheck.enabled, false);
+  assert.equal(config.packageCheck.registries.npm, "https://example.test");
+
+  write(
+    path.join(cwd, "justcode.json"),
+    JSON.stringify({ budget: { sessionUsd: -1 } }),
+  );
+  assert.throws(() => loadConfig(cwd, { home, env: {} }), /budget\.sessionUsd/);
+});
+
+test("secret deny rules survive a user permissionRules list", () => {
+  const { home, cwd } = setup();
+  write(
+    path.join(cwd, "justcode.json"),
+    JSON.stringify({ permissionRules: [{ tool: "bash", pattern: "npm*", mode: "allow" }] }),
+  );
+  const config = loadConfig(cwd, { home, env: {} });
+  assert.ok(config.permissionRules.some((rule) => rule.mode === "deny" && rule.pattern === ".env"));
+  assert.ok(
+    config.permissionRules.some(
+      (rule) => rule.tool === "bash" && rule.pattern === "npm*" && rule.mode === "allow",
+    ),
+  );
+});

@@ -11,6 +11,7 @@ import {
 } from "./http.ts";
 import { endpoint } from "./types.ts";
 import type { AdapterOptions, AdapterRequest, ProviderAdapter } from "./types.ts";
+import { fetchWithProxy } from "../proxy.ts";
 
 function responsesEndpoint(baseUrl: string): string {
   const trimmed = baseUrl.replace(/\/+$/, "");
@@ -133,7 +134,13 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
       max_output_tokens: this.options.maxTokens,
       temperature: this.options.temperature,
       stream,
+      // Responses are stateless; encrypted reasoning lets us replay it locally.
+      store: false,
     };
+    if (this.options.roundTripReasoning !== false) {
+      body.include = ["reasoning.encrypted_content"];
+    }
+    if (this.options.sessionId) body.prompt_cache_key = this.options.sessionId;
     if (instructions) body.instructions = instructions;
     if (request.tools?.length) {
       body.tools = request.tools.map((tool) => ({
@@ -156,7 +163,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     try {
       let response: Response;
       try {
-        response = await fetch(responsesEndpoint(this.options.baseUrl), {
+        response = await fetchWithProxy(responsesEndpoint(this.options.baseUrl), {
           method: "POST",
           headers: this.headers(),
           body: JSON.stringify(this.body(request, true)),
@@ -385,7 +392,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     body.stream = false;
     let response: Response;
     try {
-      response = await fetch(responsesEndpoint(this.options.baseUrl), {
+      response = await fetchWithProxy(responsesEndpoint(this.options.baseUrl), {
         method: "POST",
         headers: this.headers("application/json"),
         body: JSON.stringify(body),
@@ -423,7 +430,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
   async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
     let response: Response;
     try {
-      response = await fetch(endpoint(this.options.baseUrl, "models"), {
+      response = await fetchWithProxy(endpoint(this.options.baseUrl, "models"), {
         headers: this.headers("application/json"),
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])

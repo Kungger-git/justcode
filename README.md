@@ -24,7 +24,14 @@ justcode --cli "fix the failing test"
 - Composer conveniences: `@file` attachments with fuzzy completion, `!command` shell mode,
   reverse history search, `$EDITOR` integration, and Markdown slash commands.
 - Streaming responses, reasoning display, tool calling, permission prompts, sessions,
-  context compaction, and plan/build modes.
+  context compaction, and plan/build/auto modes. Auto mode asks a small model to
+  classify each tool call and only auto-approves low-risk actions.
+- A bash sandbox using bubblewrap on Linux and Seatbelt on macOS. It confines commands
+  to the workspace by default; Windows runs commands unsandboxed.
+- Lazy LSP diagnostics after edits, custom read-only subagents in `.justcode/agents/*.md`,
+  and git worktrees with a `/review` command.
+- An ACP server (`--acp`) so Zed, JetBrains, and other Agent Client Protocol editors can
+  drive justcode, plus an opt-in inline TUI mode that keeps output in terminal scrollback.
 - Provider adapters for OpenAI chat-completions, Anthropic Messages, and the OpenAI
   Responses API, selected from the base URL or with `provider` in config.
 - A model registry built from `/models`: context window, output limits, pricing
@@ -32,12 +39,19 @@ justcode --cli "fix the failing test"
 - OpenRouter defaults: `deepseek/deepseek-v4.1-flash-1017`, with the API key read from
   `OPENROUTER_KEY` in `~/.env`.
 - Tools: `read`, `write`, `edit`, `multiedit`, `apply_patch`, `bash`, `bash_output`,
-  `bash_kill`, `webfetch`, optional `websearch`, `grep`, `glob`, `ls`, `todo`, `skill`,
-  and an optional read-only `task` subagent.
+  `bash_kill`, `webfetch`, optional `websearch`, `grep`, `glob`, `ls`, `todo`,
+  `ask_user`, `skill`, and an optional read-only `task` subagent.
 - Hooks, `SKILL.md` skills, MCP servers, post-edit checks, and permission patterns such as
   `bash(npm test*)`.
+- Ordered fallback chains for provider failures and repeated tool failures, with optional
+  behavioral escalation to a stronger model.
+- Optional cross-family critic at plan and test checkpoints, tool-call repair for open
+  models, hard session/turn/daily spend caps with up-front estimates, and a `/goal` loop
+  driven by an independent judge model.
+- sha256-anchored reads and edits, plus package-existence checks before installs and new
+  imports.
 - Sessions and input history persist between runs in SQLite.
-- No app-imposed message caps, metering, or paywalls.
+- No app-imposed message caps or paywalls; spend caps are opt-in.
 
 ## Requirements
 
@@ -250,7 +264,9 @@ justcode --cli -c                      # continue the latest session in this dir
 justcode --cli --resume ses_abc123     # resume a specific session
 justcode --cli --plan "refactor?"      # start read-only (the default)
 justcode --cli --build "fix it"        # allow writes and commands after approval
+justcode --cli --auto "run the tests"  # classify and auto-approve low-risk calls
 justcode --cli -y "format the repo"    # auto-approve tools (careful)
+justcode --cli --worktree feature      # start in a named git worktree
 justcode --cli -p --output-format json "summarize src"
 justcode --cli -p --output-format stream-json "explain this repository"
 ```
@@ -261,7 +277,8 @@ nothing except protocol objects reaches stdout, diagnostics go to stderr, and pe
 prompts are denied unless you pass `-y` (or set permissions to `allow`).
 
 Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--build`,
-`--list`, `-h/--help`, `-v/--version`.
+`--auto`, `--worktree <name>`, `--acp`, `--list`, `-h/--help`, `-v/--version`.
+The TUI adds `--inline`; see [Inline mode](#inline-mode).
 
 ### Slash commands
 
@@ -275,9 +292,22 @@ Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--build`
 | `/sessions` | list saved sessions |
 | `/resume <id>` | switch to a saved session |
 | `/plan` | toggle read-only plan mode |
-| `/mode [name]` | set `plan` or `build` |
+| `/auto` | toggle auto-approval classification |
+| `/mode [name]` | set `plan`, `build`, or `auto` |
+| `/agents` | list custom subagents |
+| `/worktree` | list, create, remove, or switch git worktrees |
+| `/review [staged\|base <ref>]` | review changes in a temporary plan-mode turn |
 | `/commands` | list custom Markdown commands |
-| `/cost` | token totals, estimated cost, and recent turns |
+| `/cost` | token totals, estimated cost, budget, and recent turns |
+| `/budget [session\|turn\|daily] [usd\|off]` | show or set hard spend caps |
+| `/fallback [model...\|off]` | show or set the model fallback chain |
+| `/critic [model\|off]` | show or set the independent critic |
+| `/goal [objective\|stop\|model <id>]` | start, inspect, or stop an autonomous judged goal |
+| `/context` | context token breakdown by system, messages, and tool schemas |
+| `/btw <question>` | ask a side question without adding it to history |
+| `/rename <title>` | rename the current session |
+| `/delete [id]` | delete a session |
+| `/export [path]` | export a session to Markdown |
 | `/audit [n]` | show recent audit entries for this session |
 | `/checkpoints [n]` | list automatic and manual checkpoints |
 | `/checkpoint [label]` | create a manual checkpoint |
@@ -286,7 +316,7 @@ Other flags: `--verbose`, `--reasoning`, `--reasoning-effort <level>`, `--build`
 | `/tools` | list tools and their permission modes |
 | `/skills` | list installed `SKILL.md` skills |
 | `/ps` | list background shell jobs |
-| `/mcp` | show configured MCP servers and their tools |
+| `/mcp` | show configured MCP servers and their tools; pass `enable` or `disable` plus a server and tool to toggle one |
 | `/connection` | show and re-check the endpoint |
 | `/verbose` | toggle full tool output |
 | `/reasoning` | toggle the reasoning stream |
@@ -303,11 +333,11 @@ Custom commands discovered from the same directories work as `/name arguments`.
 
 | Tool | Purpose | Default permission |
 | --- | --- | --- |
-| `read` | read files (or images for vision models) with line numbers | allow |
-| `write` | create or overwrite a file | ask |
-| `edit` | exact-string replacement with a diff | ask |
-| `multiedit` | several replacements in one file | ask |
-| `apply_patch` | add, update, and delete multiple files atomically | ask |
+| `read` | read files (or images for vision models) with line numbers and sha256 anchors | allow |
+| `write` | create or overwrite a file; accepts `expectedHash` | ask |
+| `edit` | exact-string replacement with a diff; accepts `expectedHash` | ask |
+| `multiedit` | several replacements in one file; accepts `expectedHash` | ask |
+| `apply_patch` | add, update, and delete multiple files atomically; accepts `expectedHashes` | ask |
 | `bash` | run a shell command; `run_in_background` starts a job | ask |
 | `bash_output` | read output from a background job | allow |
 | `bash_kill` | stop a background job | ask |
@@ -317,14 +347,26 @@ Custom commands discovered from the same directories work as `/name arguments`.
 | `webfetch` | fetch a public URL and return readable text | allow |
 | `websearch` | search the web (requires `websearch` config) | allow |
 | `todo` | keep a short task list | allow |
+| `ask_user` | ask a multiple-choice question, including in plan mode | allow |
 | `skill` | load a `SKILL.md`'s full instructions | allow |
-| `task` | run a read-only subagent in a fresh context | allow |
+| `task` | run a read-only subagent, optionally a named custom agent | allow |
 | `mcp__*` | tools exposed by configured MCP servers | from MCP annotations |
 
 When a tool needs approval you can allow it once, allow it for the session, or deny it.
+Credential-looking paths (`.env*`, `*.pem`, `.ssh/*`, `id_rsa`, `id_ed25519`) are denied
+by default, including nested paths, even with `--yolo`.
 justcode starts in Plan mode, which blocks every non-read-only tool. Switch to Build mode
 (`--build`, `/mode build`, or `Shift+Tab`) to let writes, edits, and bash ask first.
-`--yolo` (or `/yolo`) skips prompts entirely.
+Auto mode (`--auto`, `/auto`, or `/mode auto`) sends each candidate call to the configured
+small model; only calls at or below the risk threshold run without a prompt. Classifier
+errors, timeouts, and malformed replies fail closed and ask. `--yolo` (or `/yolo`) skips
+prompts entirely.
+
+Bash commands are sandboxed by default. On Linux justcode uses `bwrap` (bubblewrap) and on
+macOS `sandbox-exec`; the workspace is writable, the rest of the filesystem is read-only,
+and network access follows `sandbox.network`. If no helper is installed, `auto` mode runs
+the command unsandboxed and shows a one-time notice, while `required` refuses to run it.
+**Windows is unsandboxed.** See [Security](/wiki/security/) for the exact policy.
 
 Session approval is narrow: allowing `bash` records the command prefix you actually ran
 (for example `npm test*`) instead of allowing every shell command. Permission patterns can
@@ -346,9 +388,79 @@ never cover `$(...)`, backticks, or redirections. The `permissionRules` array ac
 same data as `{ "tool": "bash", "pattern": "npm test*", "mode": "allow" }`.
 
 Writes are atomic, and `edit`, `multiedit`, and `apply_patch` refuse to run when the file was
-not read first or has changed since it was read. Provide `run_in_background: true` to `bash`
-to start long-running servers; use `bash_output` (with an optional `wait` in milliseconds)
-and `bash_kill`, or `/ps` in the CLI/TUI.
+not read first or has changed since it was read. `read` also returns a sha256 anchor; pass it
+as `expectedHash` (or a `region` anchor for a line range) to prove the edit targets the exact
+version that was read. Provide `run_in_background: true` to `bash` to start long-running
+servers; use `bash_output` (with an optional `wait` in milliseconds) and `bash_kill`, or `/ps`
+in the CLI/TUI.
+
+Before a package install runs, justcode asks the package registry whether each package
+exists. Missing packages block the command by default; network failures only warn. Newly
+added imports in `edit`, `multiedit`, `write`, and `apply_patch` are checked the same way,
+but only warn by default. Configure this with `packageCheck`.
+
+## Custom subagents
+
+Drop Markdown files in `.justcode/agents/` (project) or the justcode config directory
+(global). The file name is the agent name; nested folders become `folder/name`. Project
+agents override global ones. Frontmatter is optional:
+
+```markdown
+---
+description: Reviews a diff for correctness and security issues
+model: deepseek/deepseek-v4.1-flash-1017
+tools: read, grep, glob
+concurrency: 2
+max_iterations: 12
+---
+
+You are a careful reviewer. Report findings only; never edit files.
+```
+
+The `task` tool accepts an `agent` parameter to pick one of these definitions. Custom
+agents are read-only in this version: `tools` selects from the read-only tool set, and
+`concurrency` caps how many instances of that agent may run at once. `/agents` lists what
+was discovered.
+
+## Worktrees and review
+
+`/worktree` lists the repository's worktrees; `/worktree new <name>` creates one on a
+`justcode/<name>` branch, `/worktree switch <name>` changes the controller's working
+directory, and `/worktree remove <name>` refuses to discard uncommitted work unless you
+pass `--force`. Start directly in one with `justcode --worktree <name>`.
+
+`/review` collects staged or unstaged changes, excludes lock files and build output, and
+runs one review turn in a temporary plan mode. The previous mode is restored afterward.
+Use `/review staged` for the index or `/review base <ref>` for a merge-base diff.
+
+## Editor integration (ACP)
+
+`justcode --acp` starts an [Agent Client Protocol](https://agentclientprotocol.com/)
+server that speaks newline-delimited JSON-RPC 2.0 over stdio. Point Zed, JetBrains, or
+another ACP client at the `justcode` binary with `--acp`. For Zed, add an entry to
+`settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "justcode": { "command": "justcode", "args": ["--acp"] }
+  }
+}
+```
+
+JetBrains AI Assistant can register the same command as an external ACP agent. Sessions
+support `initialize`,
+`session/new`, `session/load`, `session/prompt`, `session/cancel`, `session/set_mode`,
+and `session/close`. Streamed text, reasoning, tool calls, and tool results arrive as
+`session/update` notifications; permission prompts use `session/request_permission`.
+Only JSON-RPC goes to stdout, so the server is safe to embed.
+
+## Inline mode
+
+`justcode --inline` (or `JUSTCODE_INLINE=1`) uses an inline viewport instead of the
+alternate screen. Finished transcript entries are written into normal terminal scrollback,
+while the composer and the currently streaming entry stay live. This is useful in
+terminals where you want to keep justcode's output alongside other commands.
 
 ## Hooks, skills, MCP, and checks
 
@@ -428,7 +540,80 @@ marked partial. File snapshots are content-addressed under
   "reasoningEffort": "high",
   "roundTripReasoning": true,
   "smallModel": "deepseek/deepseek-v4.1-flash-1017",
+  "fallback": {
+    "chain": ["openai/gpt-4.1", "anthropic/claude-sonnet-4"],
+    "escalateAfter": 2,
+    "onProviderError": true,
+    "onToolFailure": true,
+    "onCheckFailure": true,
+    "onCriticBlock": true,
+    "sticky": false,
+    "maxEscalations": 3
+  },
+  "critic": {
+    "enabled": false,
+    "model": "anthropic/claude-sonnet-4",
+    "on": ["plan", "tests"],
+    "tests": "failures",
+    "blockSeverity": "high",
+    "maxRounds": 1,
+    "timeoutMs": 60000,
+    "allowSameFamily": false
+  },
+  "toolRepair": {
+    "enabled": true,
+    "parseTextCalls": true,
+    "validateArguments": true,
+    "nudgeRetries": 2
+  },
+  "budget": {
+    "sessionUsd": null,
+    "turnUsd": null,
+    "dailyUsd": null,
+    "estimate": "max",
+    "expectedOutputTokens": null,
+    "unknownPricing": "block",
+    "reserve": true
+  },
+  "goal": {
+    "judgeModel": "openai/gpt-4.1",
+    "judgeProfile": null,
+    "maxIterations": 8,
+    "maxStall": 3,
+    "loopWindow": 4,
+    "judgeTimeoutMs": 60000,
+    "allowSameFamily": false
+  },
+  "packageCheck": {
+    "enabled": true,
+    "installMode": "block",
+    "importMode": "warn",
+    "timeoutMs": 5000,
+    "cacheTtlMs": 86400000,
+    "onNetworkError": "warn",
+    "registries": {}
+  },
   "pricing": { "input": 0.02, "output": 0.2, "cacheRead": 0.002 },
+  "profiles": {
+    "work": {
+      "baseUrl": "https://work.example/v1",
+      "apiKey": "",
+      "model": "work-model",
+      "provider": "anthropic"
+    }
+  },
+  "profile": "work",
+  "bell": false,
+  "autoApprove": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "timeoutMs": 4000,
+    "maxRisk": "low",
+    "tools": ["bash"]
+  },
+  "sandbox": { "mode": "auto", "network": true, "writablePaths": [] },
+  "lsp": { "enabled": true, "timeoutMs": 1500, "servers": {} },
+  "agents": { "maxConcurrency": 4, "dirs": ["./team-agents"] },
+  "worktree": { "dir": "", "branchPrefix": "justcode/" },
   "permissions": {
     "read": "allow",
     "glob": "allow",
@@ -443,7 +628,13 @@ marked partial. File snapshots are content-addressed under
   },
   "mcpToolSearchThreshold": 20,
   "mcpServers": {
-    "docs": { "transport": "stdio", "command": "docs-mcp", "args": ["--stdio"] },
+    "docs": {
+      "transport": "stdio",
+      "command": "docs-mcp",
+      "args": ["--stdio"],
+      "enabledTools": ["search", "read"],
+      "disabledTools": ["delete_page"]
+    },
     "remote": { "transport": "http", "url": "https://example.test/mcp" }
   },
   "hooks": [
@@ -462,35 +653,91 @@ is inferred from the base URL, with `openai-chat` as the fallback. `roundTripRea
 controls whether provider reasoning blocks are sent back on follow-up tool turns.
 `smallModel` is used by the `task` subagent when set.
 
+`fallback.chain` is ordered weakest to strongest. A request moves to the next model only
+when the provider fails before emitting any output; repeated tool/check failures, loops, or
+a blocking critic can escalate behaviorally after `escalateAfter` consecutive failures.
+The chain is empty by default, so no fallback happens until you configure one. `sticky`
+keeps the escalated model for later turns instead of restoring the base model at turn end.
+
+`critic.enabled` requires `critic.model` from a different family than the active model
+unless `allowSameFamily` is true. It reviews plans (in plan mode) and test checkpoints;
+`tests: "failures"` only reviews failed runs. `blockSeverity` controls whether medium or
+high findings stop the turn and trigger escalation. Critic failures are advisory.
+
+`toolRepair` accepts tool calls that open models emit as text (`<tool_call>`, `<function>`,
+JSON fences, or embedded objects), repairs common JSON mistakes, validates arguments
+against each tool's schema, and sends a bounded correction prompt when a call is malformed.
+
+`budget` caps are opt-in and disabled when unset. Before each request justcode estimates
+the worst-case cost across the fallback chain (`estimate: "max"`) and reserves it, so
+concurrent subagents cannot collectively overshoot. With a cap set and unknown pricing,
+the request is blocked by default; set `unknownPricing` to `"warn"` or `"allow"` to relax
+that. Daily spend is stored in `$XDG_DATA_HOME/justcode/budget.json`.
+
+`goal` drives `/goal`: the judge model must differ from the active model family unless
+`allowSameFamily` is true. The loop stops after `maxIterations`, when the judge reports no
+progress for `maxStall` rounds, or when the same blocker repeats. Goal state is saved with
+the session.
+
+`packageCheck` queries npm, PyPI, crates.io, the Go proxy, RubyGems, Packagist, or NuGet
+before installs and new imports. `registries` overrides a base URL per ecosystem. Install
+checks block missing packages by default; import checks only warn. `onNetworkError`
+controls what happens when a registry cannot be reached.
+
+`autoApprove.model` defaults to `smallModel` and then the active model. `maxRisk` is the
+highest risk level that may run without a prompt (`low` by default); `tools` limits which
+ask-level tools the classifier sees. `sandbox.mode` is `auto`, `required`, or `off`, and
+`writablePaths` adds extra writable locations. `lsp.servers` adds or overrides language
+servers. `agents.dirs` adds directories of custom agent Markdown files, and `worktree.dir`
+moves created worktrees out of the data directory.
+
+`profiles` names endpoint/key/model bundles. Select one with `--profile <name>`,
+`-P <name>`, or `JUSTCODE_PROFILE`; `profile` applies one by default. Individual
+`--model`, `--base-url`, and `--api-key` flags override the selected profile. Set `bell`
+to `true` (or `JUSTCODE_BELL=1`) to ring the terminal bell when a notification is shown.
+
+MCP servers accept `enabledTools` (an allowlist when non-empty) and `disabledTools`
+(always wins). Toggle a tool for the running session with
+`/mcp enable <server> <tool>` or `/mcp disable <server> <tool>`.
+
 The `websearch` tool is only registered when this section is present. `provider` may be
 `brave` (default) or `tavily`; `url` overrides the endpoint and `apiKey` supplies the
 credential. `webfetch` needs no configuration.
 
 Leave `apiKey` empty (or omit it) for endpoints that do not need one; with OpenRouter the
 key is picked up from `OPENROUTER_KEY` in `~/.env`. Environment overrides:
-`JUSTCODE_MODEL`, `JUSTCODE_BASE_URL`, `JUSTCODE_API_KEY`, `JUSTCODE_MAX_TOKENS`,
-`JUSTCODE_YOLO=1`, `JUSTCODE_SHOW_REASONING=1`, `JUSTCODE_REASONING_EFFORT`
+`JUSTCODE_MODEL`, `JUSTCODE_BASE_URL`, `JUSTCODE_API_KEY`, `JUSTCODE_PROFILE`,
+`JUSTCODE_MAX_TOKENS`, `JUSTCODE_YOLO=1`, `JUSTCODE_BELL=1`,
+`JUSTCODE_SHOW_REASONING=1`, `JUSTCODE_REASONING_EFFORT`
 (`none`, `minimal`, `low`, `medium`, `high`, or `max`), and the OpenRouter key variables
 `OPENROUTER_KEY` / `OPENROUTER_API_KEY`.
 
-`pricing` is optional. It records token prices per million tokens purely so the status bar
-can show an estimated session cost; no accounting or enforcement is attached to it. Omit
-`pricing` (or set it to `null`) when the endpoint's prices are unknown.
+`pricing` is optional. It records token prices per million tokens so the status bar can show
+an estimated session cost and so hard budget caps can be enforced. Omit `pricing` (or set
+it to `null`) when the endpoint's prices are unknown; if you set a cap, justcode fails
+closed rather than guessing.
 
-Project instructions are read automatically from `JUSTCODE.md`, `AGENTS.md`, or
-`.justcode/instructions.md` in the working directory and its parents.
+Project instructions are layered automatically: global `AGENTS.md` and `AGENTS.local.md`
+files are read from the justcode config directory and `~/.justcode`, then every directory
+from the filesystem root down to the working directory is scanned for `AGENTS.md`,
+`AGENTS.local.md`, `JUSTCODE.md`, `CLAUDE.md`, and `.justcode/instructions.md`. More
+specific files can refine earlier ones, and the full set is re-sent after compaction.
 
 Sessions, token totals, and input history live in
 `~/.local/share/justcode/` (`$XDG_DATA_HOME/justcode`).
 
 ## About limits
 
-justcode imposes no limits of its own. It sends every request you make.
+justcode imposes no message limits of its own. It sends every request you make, unless you
+opt into a hard spend cap with `/budget` or the `budget` config section. Caps are checked
+against a conservative up-front estimate before each request, and requests that cannot be
+priced are refused while a cap is active.
 
 Hosted endpoints may enforce their own quotas. When one is exhausted the gateway usually
-returns HTTP 429; justcode shows the message and reset time it receives. Switch models with
-`/models` and `/model`, or run an open-weights model locally to remove upstream limits
-entirely.
+returns HTTP 429 with a `Retry-After` reset time. justcode waits out that window and
+resumes automatically (up to five times, and for waits under six hours); otherwise it
+shows the message and reset time. Switch models with `/models` and `/model`, or run an
+open-weights model locally to remove upstream limits entirely.
 
 OpenRouter sets an account-wide daily request limit for `:free` models. Agent runs with
 several tool calls use several requests. Wait for the reset, use a paid model, or add
@@ -502,6 +749,10 @@ credits to OpenRouter to raise the free-model cap.
   is enabled. Symlinks are resolved before the check, and file writes are atomic.
 - Shell commands run with a timeout (default 120s) and are killed as a process group when
   they time out or you cancel. Background jobs are killed when the session shuts down.
+- Bash commands are sandboxed with bubblewrap (Linux) or Seatbelt (macOS) when a helper is
+  available. The workspace is writable and the rest of the filesystem is read-only.
+  Network access follows `sandbox.network` (enabled by default). `sandbox.mode` is `auto`
+  (fall back with a notice), `required` (fail closed), or `off`. **Windows is unsandboxed.**
 - `webfetch` accepts only public `http(s)` URLs and refuses localhost and private ranges.
   MCP servers and hooks run the commands you configure, with your privileges.
 - Nothing is sent anywhere except the configured model endpoint and the URLs you fetch or
@@ -534,6 +785,14 @@ src/controller.ts   shared bootstrap, runtime state, and command handlers
 src/args.ts         argument parsing shared by the CLI and RPC backend
 src/output.ts       json / stream-json print-mode adapter
 src/config.ts       defaults, config files, environment, key resolution
+src/auto-approve.ts small-model risk classifier for auto mode
+src/sandbox.ts      bubblewrap / Seatbelt command wrapping
+src/subagents.ts    custom agent discovery and concurrency limits
+src/lsp/            lazy language-server clients and diagnostics
+src/worktree.ts     git worktree listing, creation, and removal
+src/review.ts       diff collection for /review
+src/acp.ts          ACP server entry point
+src/acp/            JSON-RPC framing, sessions, and session/update mapping
 src/dotenv.ts       reads ~/.env and ./.env without touching process.env
 src/agent.ts        the tool loop: stream -> tool calls -> results -> repeat
 src/provider.ts     provider facade with retries and model listing
@@ -562,7 +821,8 @@ interface.
 ## Development
 
 ```bash
-npm test                         # Node tests; mock SSE server, no real calls
+npm install                      # TypeScript is only needed to type-check the tests
+npm test                         # Node tests + tsc --noEmit; mock SSE server, no real calls
 cargo test --workspace           # Rust tests
 cargo fmt --check
 cargo clippy --workspace

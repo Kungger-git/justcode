@@ -12,6 +12,7 @@ order: 1
   "model": "deepseek/deepseek-v4.1-flash-1017",
   "baseUrl": "https://openrouter.ai/api/v1",
   "apiKey": "",
+  "provider": "openai-chat",
   "maxTokens": 8192,
   "temperature": 0.2,
   "contextWindow": 200000,
@@ -21,20 +22,188 @@ order: 1
   "allowOutsideWorkspace": false,
   "showReasoning": false,
   "reasoningEffort": "high",
-  "pricing": { "input": 0.02, "output": 0.2 },
+  "roundTripReasoning": true,
+  "smallModel": "deepseek/deepseek-v4.1-flash-1017",
+  "fallback": {
+    "chain": ["openai/gpt-4.1", "anthropic/claude-sonnet-4"],
+    "escalateAfter": 2,
+    "onProviderError": true,
+    "onToolFailure": true,
+    "onCheckFailure": true,
+    "onCriticBlock": true,
+    "sticky": false,
+    "maxEscalations": 3
+  },
+  "critic": {
+    "enabled": false,
+    "model": "anthropic/claude-sonnet-4",
+    "on": ["plan", "tests"],
+    "tests": "failures",
+    "blockSeverity": "high",
+    "maxRounds": 1,
+    "timeoutMs": 60000,
+    "allowSameFamily": false
+  },
+  "toolRepair": {
+    "enabled": true,
+    "parseTextCalls": true,
+    "validateArguments": true,
+    "nudgeRetries": 2
+  },
+  "budget": {
+    "sessionUsd": null,
+    "turnUsd": null,
+    "dailyUsd": null,
+    "estimate": "max",
+    "expectedOutputTokens": null,
+    "unknownPricing": "block",
+    "reserve": true
+  },
+  "goal": {
+    "judgeModel": "openai/gpt-4.1",
+    "judgeProfile": null,
+    "maxIterations": 8,
+    "maxStall": 3,
+    "loopWindow": 4,
+    "judgeTimeoutMs": 60000,
+    "allowSameFamily": false
+  },
+  "packageCheck": {
+    "enabled": true,
+    "installMode": "block",
+    "importMode": "warn",
+    "timeoutMs": 5000,
+    "cacheTtlMs": 86400000,
+    "onNetworkError": "warn",
+    "registries": {}
+  },
+  "pricing": { "input": 0.02, "output": 0.2, "cacheRead": 0.002 },
+  "profiles": {
+    "work": {
+      "baseUrl": "https://work.example/v1",
+      "apiKey": "",
+      "model": "work-model",
+      "provider": "anthropic"
+    }
+  },
+  "profile": "work",
+  "bell": false,
+  "autoApprove": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "timeoutMs": 4000,
+    "maxRisk": "low",
+    "tools": ["bash"]
+  },
+  "sandbox": { "mode": "auto", "network": true, "writablePaths": [] },
+  "lsp": { "enabled": true, "timeoutMs": 1500, "servers": {} },
+  "agents": { "maxConcurrency": 4, "dirs": ["./team-agents"] },
+  "worktree": { "dir": "", "branchPrefix": "justcode/" },
   "permissions": {
     "read": "allow",
     "glob": "allow",
     "grep": "allow",
     "ls": "allow",
+    "webfetch": "allow",
+    "websearch": "allow",
     "todo": "allow",
+    "skill": "allow",
+    "task": "allow",
+    "bash_output": "allow",
     "write": "ask",
     "edit": "ask",
     "multiedit": "ask",
-    "bash": "ask"
-  }
+    "apply_patch": "ask",
+    "bash": "ask",
+    "bash_kill": "ask"
+  },
+  "mcpToolSearchThreshold": 20,
+  "mcpServers": {
+    "docs": {
+      "transport": "stdio",
+      "command": "docs-mcp",
+      "args": ["--stdio"],
+      "enabledTools": ["search", "read"],
+      "disabledTools": ["delete_page"]
+    },
+    "remote": { "transport": "http", "url": "https://example.test/mcp" }
+  },
+  "hooks": [
+    { "event": "PreToolUse", "matcher": "write", "command": "team-lint-hook" }
+  ],
+  "postEditChecks": [
+    { "name": "types", "command": "npm run check", "globs": ["src/**/*.ts"] }
+  ],
+  "skillsDirs": ["./team-skills"],
+  "websearch": { "provider": "tavily", "apiKey": "" }
 }
 ```
+
+`provider` forces a protocol (`openai-chat`, `anthropic`, `openai-responses`); otherwise it
+is inferred from the base URL. `roundTripReasoning` controls whether provider reasoning
+blocks are sent back on follow-up tool turns. `smallModel` is used by the `task` subagent
+when set. The `websearch` tool is only registered when that section is present; `provider`
+may be `brave` (default) or `tavily`, and `url` overrides the endpoint.
+
+`fallback.chain` is ordered weakest to strongest. A request switches models only when the
+provider fails before emitting output; repeated tool/check failures, loops, or a blocking
+critic can escalate behaviorally after `escalateAfter` consecutive failures. The chain is
+empty by default, so no fallback happens until you set one. `sticky` keeps the escalated
+model for later turns.
+
+`critic.enabled` requires `critic.model` from a different model family than the active
+model unless `allowSameFamily` is true. It reviews plans in plan mode and test checkpoints;
+`tests: "failures"` only reviews failed runs. `blockSeverity` decides whether medium or high
+findings stop the turn. Critic failures are advisory.
+
+`toolRepair` accepts tool calls that open models emit as text, repairs common JSON
+mistakes, validates arguments against the tool schema, and sends a bounded correction
+prompt when a call is malformed.
+
+`budget` caps are opt-in. Before each request justcode estimates the worst-case cost across
+the fallback chain and reserves it, so concurrent subagents cannot overshoot. With a cap set
+and unknown pricing, requests are blocked by default; set `unknownPricing` to `warn` or
+`allow` to relax that. Daily spend is stored in `$XDG_DATA_HOME/justcode/budget.json`.
+
+`goal` drives `/goal`. The judge model must differ from the active model family unless
+`allowSameFamily` is true. The loop stops after `maxIterations`, when the judge sees no
+progress for `maxStall` rounds, or when the same blocker repeats. Goal state is saved with
+the session.
+
+`packageCheck` queries the relevant package registry before installs and newly added
+imports. `registries` overrides a base URL per ecosystem. Installs block missing packages
+by default; import checks only warn. `onNetworkError` controls unreachable registries.
+
+`autoApprove` controls auto mode. `model` defaults to `smallModel` and then the active
+model. `maxRisk` is the highest level that may be auto-approved (`low`, `medium`, or
+`high`); anything higher asks. `tools` limits which ask-level tools the classifier sees
+(`bash` by default). Classifier failures, timeouts, and malformed JSON always fall back
+to asking.
+
+`sandbox.mode` is `auto` (use a helper when present, otherwise run with a one-time
+notice), `required` (refuse to run when no helper exists), or `off`. The workspace is
+always writable inside the sandbox; `writablePaths` adds extra locations. `network`
+defaults to `true`. Linux uses `bwrap`, macOS uses `sandbox-exec`, and **Windows is
+unsandboxed**.
+
+`lsp.enabled` turns lazy post-edit diagnostics on or off. `timeoutMs` bounds each
+server request, and `servers` adds or overrides presets such as `typescript`, `python`,
+`rust`, `go`, `clangd`, and `lua`. Each entry takes `command`, `args`, `extensions`, and
+`languageId`.
+
+`agents.maxConcurrency` caps all child agents; `agents.dirs` adds directories of custom
+agent Markdown files on top of `.justcode/agents/` and the global config directory.
+`worktree.dir` moves created worktrees out of the data directory, and
+`worktree.branchPrefix` controls the branch name prefix.
+
+`profiles` names endpoint/key/model bundles. Select one with `--profile <name>`,
+`-P <name>`, or `JUSTCODE_PROFILE`; `profile` applies one by default. Individual
+`--model`, `--base-url`, and `--api-key` flags override the selected profile's fields.
+Set `bell` to `true` (or `JUSTCODE_BELL=1`) to ring the terminal bell when a
+notification is shown.
+
+MCP servers accept `enabledTools` and `disabledTools` lists. `enabledTools` is an allowlist
+when non-empty; `disabledTools` always wins. Use `/mcp enable <server> <tool>` and
+`/mcp disable <server> <tool>` to toggle a tool for the running session.
 
 Leave `apiKey` empty (or omit it) for endpoints that do not need one. With OpenRouter the key is
 picked up from `OPENROUTER_KEY` in `~/.env`.
@@ -57,28 +226,54 @@ Later wins:
 | `JUSTCODE_MODEL` | Model id |
 | `JUSTCODE_BASE_URL` | Endpoint base URL |
 | `JUSTCODE_API_KEY` | API key |
+| `JUSTCODE_PROFILE` | Named profile to apply |
 | `JUSTCODE_MAX_TOKENS` | Max output tokens |
 | `JUSTCODE_YOLO=1` | Auto-approve tools |
+| `JUSTCODE_BELL=1` | Ring the terminal bell for notifications |
 | `JUSTCODE_SHOW_REASONING=1` | Show reasoning |
 | `JUSTCODE_REASONING_EFFORT` | `none`, `minimal`, `low`, `medium`, `high`, `max` |
+| `JUSTCODE_AUDIT=0` | Disable the JSONL audit log |
+| `JUSTCODE_BACKEND` | Override the RPC backend script used by the TUI |
+| `JUSTCODE_TUI` | Override the TUI binary used by the launcher |
+| `JUSTCODE_INLINE=1` | Start the TUI in inline scrollback mode |
 | `OPENROUTER_KEY`, `OPENROUTER_API_KEY` | OpenRouter key aliases |
+
+Hooks also receive `JUSTCODE_HOOK`, `JUSTCODE_TOOL`, `JUSTCODE_CWD`, and
+`JUSTCODE_SESSION_ID` in their environment.
 
 ## Pricing
 
-`pricing` records token prices per million tokens purely so the status bar can show an estimated
-session cost. No accounting or enforcement is attached to it. Omit it, or set it to `null`, when
-the endpoint's prices are unknown.
+`pricing` records token prices per million tokens so the status bar can show an estimated
+session cost and so hard budget caps can be enforced. `cacheRead` and `cacheWrite` price
+cached prompt tokens separately; when they are omitted, cached tokens use the normal input
+price. Omit it, or set it to `null`, when the endpoint's prices are unknown. If you set a
+budget cap, justcode fails closed rather than guessing at unknown prices.
 
 ## Project instructions
 
-Project instructions are read automatically from these files in the working directory and its
-parents:
+Instruction files are layered automatically. Global files are read from
+`~/.config/justcode/` (or `$XDG_CONFIG_HOME/justcode/`) and `~/.justcode/`, then every
+directory from the filesystem root down to the working directory is scanned. Later files
+are more specific and can refine earlier ones.
 
-- `JUSTCODE.md`
+In each directory, justcode reads:
+
 - `AGENTS.md`
+- `AGENTS.local.md`
+- `JUSTCODE.md`
+- `CLAUDE.md`
 - `.justcode/instructions.md`
 
-`/init` generates a `JUSTCODE.md` for the current repository.
+Global files support `AGENTS.md` and `AGENTS.local.md`. The full set is re-sent after
+compaction so project rules are not lost. `/init` generates a `JUSTCODE.md` for the
+current repository.
+
+## Secret files
+
+File tools deny credential-looking paths by default: `.env*`, `*.pem`, `.ssh/*`,
+`id_rsa`, and `id_ed25519` (including nested paths). These are ordinary permission rules,
+so they appear in `permissionRules`, but `deny` always wins over an allow rule or
+`--yolo`. Add a more specific rule only if you deliberately need to override this.
 
 ## State
 

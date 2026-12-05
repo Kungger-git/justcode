@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { checkInstallCommand } from "../package-check.ts";
+import { sandboxForShell, takeSandboxNotice } from "../sandbox.ts";
 import { numberArg, boolArg, stringArg } from "./types.ts";
 import type { Tool } from "./types.ts";
 
@@ -174,17 +176,31 @@ export const bashTool: Tool = {
     }
 
     const command = stringArg(args, "command");
+    const packageCheck = await checkInstallCommand(command, ctx.config, {
+      signal: ctx.signal,
+    });
+    if (packageCheck.blocked) {
+      throw new Error(packageCheck.text);
+    }
+    if (packageCheck.warning) ctx.services?.onNotice?.(packageCheck.warning);
     const timeout = Math.min(MAX_TIMEOUT, Math.max(1000, Math.floor(numberArg(args, "timeout", DEFAULT_TIMEOUT))));
+    const baseShell = selectShell();
+    const sandboxed = sandboxForShell(ctx.cwd, command, ctx.config.sandbox, baseShell);
+    const notice = takeSandboxNotice(sandboxed.notice);
+    if (notice) ctx.services?.onNotice?.(notice);
     if (boolArg(args, "run_in_background", false)) {
       const jobs = ctx.services?.jobs;
       if (!jobs) throw new Error("Background jobs are not available in this context.");
-      const job = jobs.start(command, { cwd: ctx.cwd, timeoutMs: timeout });
+      const job = jobs.start(command, {
+        cwd: ctx.cwd,
+        timeoutMs: timeout,
+        shell: { command: sandboxed.command, args: sandboxed.args },
+      });
       return `Started background job ${job.id}.\nUse bash_output to read it and bash_kill to stop it. /ps lists jobs.`;
     }
-    const shell = selectShell();
 
     return await new Promise<string>((resolve, reject) => {
-      const child = spawn(shell.command, [...shell.args, command], {
+      const child = spawn(sandboxed.command, sandboxed.args, {
         cwd: ctx.cwd,
         env: process.env,
         detached: process.platform !== "win32",

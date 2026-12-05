@@ -32,6 +32,8 @@ interface JobState extends Omit<BackgroundJobSnapshot, "output" | "truncated"> {
 export interface StartJobOptions {
   cwd: string;
   timeoutMs?: number;
+  /** Pre-wrapped shell invocation (used for sandboxing). */
+  shell?: { command: string; args: string[] };
 }
 
 /**
@@ -46,8 +48,9 @@ export class BackgroundJobs {
   start(command: string, options: StartJobOptions): BackgroundJobSnapshot {
     if (this.disposed) throw new Error("The background job manager is shutting down.");
     const id = `job_${++this.sequence}`;
-    const shell = selectShell();
-    const child = spawn(shell.command, [...shell.args, command], {
+    const shell = options.shell ?? selectShell();
+    const args = options.shell ? shell.args : [...shell.args, command];
+    const child = spawn(shell.command, args, {
       cwd: options.cwd,
       env: process.env,
       detached: process.platform !== "win32",

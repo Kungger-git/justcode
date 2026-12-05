@@ -12,12 +12,19 @@ export interface MockTurn {
   reasoning?: string;
   toolCalls?: MockToolCall[];
   finishReason?: string;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
+  };
 }
 
 export interface MockServer {
   baseUrl: string;
   requests: number;
+  /** Request bodies in arrival order, useful for prompt assertions. */
+  bodies: string[];
   close(): Promise<void>;
 }
 
@@ -29,6 +36,7 @@ function chunk(delta: Record<string, unknown>, finishReason?: string): string {
 
 export async function startMockServer(turns: MockTurn[]): Promise<MockServer> {
   let requestCount = 0;
+  const bodies: string[] = [];
   const server = createServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
@@ -36,6 +44,7 @@ export async function startMockServer(turns: MockTurn[]): Promise<MockServer> {
       body += part;
     });
     request.on("end", () => {
+      bodies.push(body);
       const turn = turns[Math.min(requestCount, turns.length - 1)];
       requestCount++;
 
@@ -131,6 +140,7 @@ export async function startMockServer(turns: MockTurn[]): Promise<MockServer> {
     get requests() {
       return requestCount;
     },
+    bodies,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }

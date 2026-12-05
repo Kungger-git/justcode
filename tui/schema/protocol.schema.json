@@ -84,9 +84,11 @@
         "connected": { "type": "boolean" },
         "session": { "$ref": "#/$defs/SessionInfo" },
         "plan": { "type": "boolean" },
+        "mode": { "type": ["string", "null"] },
         "yolo": { "type": "boolean" },
         "reasoning": { "type": "boolean" },
         "reasoning_effort": { "type": ["string", "null"] },
+        "bell": { "type": "boolean" },
         "git_branch": { "type": ["string", "null"] },
         "git_dirty": { "type": "boolean" }
       },
@@ -229,13 +231,37 @@
         "endpoint": { "type": "string" },
         "api_key": { "type": "boolean" },
         "plan": { "type": "boolean" },
+        "mode": { "type": ["string", "null"] },
         "yolo": { "type": "boolean" },
         "reasoning": { "type": "boolean" },
         "reasoning_effort": { "type": ["string", "null"] },
+        "bell": { "type": "boolean" },
         "git_branch": { "type": ["string", "null"] },
         "git_dirty": { "type": "boolean" }
       },
       "required": ["type"]
+    },
+    "QuestionOption": {
+      "type": "object",
+      "properties": {
+        "label": { "type": "string" },
+        "description": { "type": ["string", "null"] },
+        "value": { "type": ["string", "null"] }
+      }
+    },
+    "QuestionEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "question" },
+        "id": { "type": "string" },
+        "question": { "type": "string" },
+        "options": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuestionOption" }
+        },
+        "multiple": { "type": "boolean" }
+      },
+      "required": ["type", "id", "question"]
     },
     "ConnectionEvent": {
       "type": "object",
@@ -308,6 +334,7 @@
         { "$ref": "#/$defs/ToolStartEvent" },
         { "$ref": "#/$defs/ToolEndEvent" },
         { "$ref": "#/$defs/PermissionRequestEvent" },
+        { "$ref": "#/$defs/QuestionEvent" },
         { "$ref": "#/$defs/UsageEvent" },
         { "$ref": "#/$defs/TurnUsageEvent" },
         { "$ref": "#/$defs/StatusEvent" },

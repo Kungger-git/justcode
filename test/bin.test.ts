@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -22,6 +22,15 @@ test("findTui locates justcode-tui.exe in the build directory on Windows", () =>
     findTui({ root, platform: "win32", env: { PATH: "" }, pathEnv: "" }),
     binary,
   );
+});
+
+test("the npm test script runs every test file and type-checks on Windows", () => {
+  const packageJson = JSON.parse(
+    readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8"),
+  ) as { scripts?: { test?: string } };
+  const script = packageJson.scripts?.test ?? "";
+  assert.match(script, /node --test "test\/\*\*\/\*\.test\.ts"/);
+  assert.match(script, /tsc --noEmit/);
 });
 
 test("findTui searches PATH for the platform executable name", () => {

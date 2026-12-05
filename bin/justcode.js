@@ -9,6 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const argv = process.argv.slice(2);
 const cliIndex = argv.indexOf("--cli");
+const acp = argv.includes("--acp");
 
 // Node reads NODE_COMPILE_CACHE at startup, so it has to be set before the
 // child process launches. The cache roughly halves cold module loading.
@@ -19,7 +20,29 @@ if (!env.NODE_COMPILE_CACHE) {
   env.NODE_COMPILE_CACHE = path.join(cacheHome, "justcode", "compile");
 }
 
-if (cliIndex !== -1) {
+if (acp) {
+  const script = path.join(root, "src", "acp.ts");
+  if (typeof process.execve === "function") {
+    process.execve(process.execPath, [process.execPath, script, ...argv], env);
+  }
+  const child = spawn(process.execPath, [script, ...argv], {
+    stdio: "inherit",
+    env,
+  });
+  child.on("error", (error) => {
+    console.error(`justcode: could not start the ACP server: ${error.message}`);
+    process.exit(1);
+  });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      if (!child.killed) child.kill(signal);
+    });
+  }
+  child.on("exit", (code, signal) => {
+    if (signal) process.kill(process.pid, signal);
+    else process.exit(code ?? 0);
+  });
+} else if (cliIndex !== -1) {
   argv.splice(cliIndex, 1);
   const script = path.join(root, "src", "cli.ts");
 

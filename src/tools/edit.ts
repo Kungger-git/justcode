@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { atomicWriteFile } from "../atomic.ts";
 import { diffKey, takeDiff } from "../diff-cache.ts";
+import { assertFileHash, assertRegionHash, isRegionAnchor } from "../hash-anchor.ts";
+import { checkImports } from "../package-check.ts";
 import { resolveWorkspacePath } from "./paths.ts";
 import type { Tool } from "./types.ts";
 import { boolArg, stringArg } from "./types.ts";
@@ -130,6 +132,21 @@ export const editTool: Tool = {
       oldString: { type: "string", description: "Exact text to replace" },
       newString: { type: "string", description: "Replacement text" },
       replaceAll: { type: "boolean", description: "Replace every occurrence (default false)" },
+      expectedHash: {
+        type: "string",
+        description: "sha256 anchor returned by read; rejects the edit if the file changed",
+      },
+      region: {
+        type: "object",
+        description: "Optional line-range anchor returned by read",
+        properties: {
+          startLine: { type: "number" },
+          endLine: { type: "number" },
+          hash: { type: "string" },
+        },
+        required: ["startLine", "endLine", "hash"],
+        additionalProperties: false,
+      },
     },
     required: ["path", "oldString", "newString"],
     additionalProperties: false,
@@ -145,6 +162,17 @@ export const editTool: Tool = {
     });
     ctx.services?.fileState?.assertFresh(target, requested);
     const original = readFileSync(target, "utf8");
+    assertFileHash(
+      original,
+      typeof args.expectedHash === "string" ? args.expectedHash : undefined,
+      requested,
+    );
+    if (args.region !== undefined) {
+      if (!isRegionAnchor(args.region)) {
+        throw new Error("region must contain startLine, endLine, and hash.");
+      }
+      assertRegionHash(original, args.region, requested);
+    }
     const outcome = applyEdit(
       original,
       stringArg(args, "oldString"),
@@ -152,11 +180,17 @@ export const editTool: Tool = {
       boolArg(args, "replaceAll", false),
     );
     if (outcome.text === original) return `${requested} is unchanged.`;
+    const importCheck = await checkImports(requested, original, outcome.text, ctx.config, ctx.cwd, {
+      signal: ctx.signal,
+    });
+    if (importCheck.blocked) throw new Error(importCheck.text);
     atomicWriteFile(target, outcome.text);
     ctx.services?.fileState?.noteWrite(target, outcome.text);
     const diff =
       takeDiff(diffKey("edit", args)) ??
       (await import("../diff.ts")).diffLines(original, outcome.text);
-    return `Edited ${requested} (${outcome.replacements} replacement${outcome.replacements === 1 ? "" : "s"}).\n${diff}`;
+    return `Edited ${requested} (${outcome.replacements} replacement${outcome.replacements === 1 ? "" : "s"}).\n${diff}${
+      importCheck.warning ? `\n\n${importCheck.warning}` : ""
+    }`;
   },
 };

@@ -87,12 +87,32 @@ test("attaches mentioned workspace files and ignores paths outside it", () => {
   }
 });
 
-test("does not follow symlinks outside the workspace", () => {
+test("read-only tools and MCP tools are allowed by default", () => {
+  const config = defaultConfig();
+  for (const tool of ["bash_output", "webfetch", "websearch", "skill", "task"]) {
+    assert.equal(config.permissions[tool], "allow", tool);
+  }
+  const permissions = new PermissionManager(config, false);
+  assert.equal(permissions.decide("mcp__fake__echo", true), "allow");
+  assert.equal(permissions.decide("tool_search", true), "allow");
+  assert.equal(permissions.decide("write", false), "ask");
+});
+
+test("does not follow symlinks outside the workspace", (t) => {
   const cwd = workspace();
   const outside = workspace();
   try {
     writeFileSync(path.join(outside, "secret.txt"), "TOP SECRET\n");
-    symlinkSync(path.join(outside, "secret.txt"), path.join(cwd, "link.txt"));
+    try {
+      symlinkSync(path.join(outside, "secret.txt"), path.join(cwd, "link.txt"));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES") {
+        t.skip("creating symlinks is not permitted on this platform");
+        return;
+      }
+      throw error;
+    }
     const expanded = expandMentions("read @link.txt", cwd);
     assert.doesNotMatch(expanded, /TOP SECRET/);
     assert.doesNotMatch(expanded, /<attached_files>/);

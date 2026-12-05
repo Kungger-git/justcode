@@ -388,6 +388,7 @@ impl App {
     pub(crate) fn load_history_messages(&mut self, messages: &[HistoryMessage]) {
         self.entries.clear();
         self.tools.clear();
+        self.transcript_generation = self.transcript_generation.wrapping_add(1);
         self.assistant_open = false;
         self.reasoning_open = false;
         self.reasoning_started = None;

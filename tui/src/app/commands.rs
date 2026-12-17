@@ -16,14 +16,11 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/auto",
         "Toggle auto-approval mode (small-model risk checks)",
     ),
-    ("/mode", "Switch between plan, build, and auto mode"),
+    ("/mode", "Pick or set plan, build, or auto mode"),
     ("/commands", "List custom Markdown commands"),
     ("/yolo", "Toggle auto-approving every tool call"),
     ("/reasoning", "Show or hide model reasoning"),
-    (
-        "/think",
-        "Set reasoning effort (off, low, medium, high, max)",
-    ),
+    ("/effort", "Pick or set reasoning effort (none through max)"),
     ("/cost", "Show token totals and context usage"),
     ("/budget", "Show or set hard spend caps"),
     ("/fallback", "Show or set the model fallback chain"),
@@ -47,7 +44,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/mcp", "Show configured MCP servers"),
     ("/connection", "Re-check the model endpoint"),
     ("/init", "Generate a JUSTCODE.md for this repository"),
-    ("/theme", "Cycle or set the colour theme"),
+    ("/theme", "Pick or set the colour theme"),
     ("/mouse", "Toggle terminal mouse capture"),
     ("/quit", "Exit justcode"),
 ];
@@ -252,12 +249,11 @@ impl App {
                 }
             }
             "/mode" => {
-                let mode = if argument.is_empty() {
-                    self.next_mode().to_string()
-                } else {
-                    argument.to_ascii_lowercase().replace('_', "-")
-                };
-                self.set_mode(&mode)
+                if argument.is_empty() {
+                    self.show_mode_picker();
+                    return Action::None;
+                }
+                self.set_mode(&argument)
             }
             "/commands" => {
                 if self.commands.is_empty() {
@@ -295,43 +291,12 @@ impl App {
                     json!({ "enabled": enabled }),
                 )
             }
-            "/think" | "/effort" => {
-                let level = argument.trim().to_ascii_lowercase();
-                if level.is_empty() {
-                    let current = self.reasoning_effort.as_deref().unwrap_or("model default");
-                    self.notice(NoticeKind::Info, format!("Reasoning effort: {current}."));
-                    self.notice(
-                        NoticeKind::Info,
-                        "Set with /think none|minimal|low|medium|high|max (or off).",
-                    );
+            "/effort" => {
+                if argument.is_empty() {
+                    self.show_effort_picker();
                     return Action::None;
                 }
-                let effort = if level == "off" {
-                    "none".to_string()
-                } else {
-                    level
-                };
-                let clear = effort == "auto" || effort == "default";
-                let valid = ["none", "minimal", "low", "medium", "high", "max"];
-                if !clear && !valid.contains(&effort.as_str()) {
-                    self.notice(
-                        NoticeKind::Warn,
-                        format!(
-                            "Unknown effort \"{effort}\". Use none, minimal, low, medium, high, max, or off."
-                        ),
-                    );
-                    return Action::None;
-                }
-                self.reasoning_effort = if clear { None } else { Some(effort.clone()) };
-                self.new_request(
-                    RequestKind::Plain,
-                    "reasoning.effort",
-                    if clear {
-                        json!({ "effort": null })
-                    } else {
-                        json!({ "effort": effort })
-                    },
-                )
+                self.apply_effort(&argument)
             }
             "/cost" => self.new_request(RequestKind::Cost, "cost.get", json!({})),
             "/budget" => {
@@ -606,25 +571,11 @@ impl App {
                 self.new_request(RequestKind::Plain, "init", json!({}))
             }
             "/theme" => {
-                let theme = if argument.is_empty() {
-                    self.theme.next()
-                } else {
-                    match Theme::from_name(&argument) {
-                        Some(theme) => theme,
-                        None => {
-                            self.notice(
-                                NoticeKind::Warn,
-                                format!(
-                                    "Unknown theme \"{argument}\". Use justcode, midnight, mono, light, or terminal."
-                                ),
-                            );
-                            return Action::None;
-                        }
-                    }
-                };
-                self.set_theme(theme);
-                self.notice(NoticeKind::Info, format!("Theme: {}.", self.theme.name));
-                Action::None
+                if argument.is_empty() {
+                    self.show_theme_picker();
+                    return Action::None;
+                }
+                self.apply_theme(&argument)
             }
             "/mouse" => {
                 self.mouse_capture = !self.mouse_capture;
@@ -689,11 +640,51 @@ impl App {
             return Action::None;
         };
         self.mode = mode;
-        let canonical = match mode {
-            Mode::Plan => "plan",
-            Mode::Build => "build",
-            Mode::Auto => "auto",
+        self.new_request(
+            RequestKind::Plain,
+            "mode.set",
+            json!({ "mode": mode.name() }),
+        )
+    }
+
+    pub(crate) fn apply_effort(&mut self, value: &str) -> Action {
+        let normalized = value.trim().to_ascii_lowercase();
+        let effort = match normalized.as_str() {
+            "auto" | "default" | "model-default" | "model default" => None,
+            "off" => Some("none".to_string()),
+            "none" | "minimal" | "low" | "medium" | "high" | "max" => Some(normalized),
+            _ => {
+                self.notice(
+                    NoticeKind::Warn,
+                    format!(
+                        "Unknown effort \"{}\". Use none, minimal, low, medium, high, max, off, or default.",
+                        value.trim()
+                    ),
+                );
+                return Action::None;
+            }
         };
-        self.new_request(RequestKind::Plain, "mode.set", json!({ "mode": canonical }))
+        self.reasoning_effort = effort.clone();
+        self.new_request(
+            RequestKind::Plain,
+            "reasoning.effort",
+            json!({ "effort": effort }),
+        )
+    }
+
+    pub(crate) fn apply_theme(&mut self, name: &str) -> Action {
+        let Some(theme) = Theme::from_name(name) else {
+            self.notice(
+                NoticeKind::Warn,
+                format!(
+                    "Unknown theme \"{}\". Use justcode, midnight, mono, light, or terminal.",
+                    name.trim()
+                ),
+            );
+            return Action::None;
+        };
+        self.set_theme(theme);
+        self.notice(NoticeKind::Info, format!("Theme: {}.", self.theme.name));
+        Action::None
     }
 }

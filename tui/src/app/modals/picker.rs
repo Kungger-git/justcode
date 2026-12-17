@@ -6,6 +6,9 @@ pub enum PickerKind {
     Sessions,
     Palette,
     Rewind,
+    Effort,
+    Theme,
+    Mode,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +144,9 @@ impl Picker {
             PickerKind::Models => "Enter select · ↑↓ move · type to filter · Esc close".to_string(),
             PickerKind::Rewind => "Enter rewind · ↑↓ move · type to filter · Esc close".to_string(),
             PickerKind::Palette => "Enter run · ↑↓ move · type to filter · Esc close".to_string(),
+            PickerKind::Effort | PickerKind::Theme | PickerKind::Mode => {
+                "Enter apply · ↑↓ move · type to filter · Esc close".to_string()
+            }
         }
     }
 }

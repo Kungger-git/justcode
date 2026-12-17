@@ -39,13 +39,13 @@ Type `/` in the TUI to open the popup, or use the same names in the CLI.
 | `/connection` | Show and re-check the endpoint |
 | `/verbose` | Toggle full tool output |
 | `/reasoning` | Toggle the reasoning stream |
-| `/think [level]` | Show or set reasoning effort |
+| `/effort [level]` | Pick or set reasoning effort |
 | `/yolo` | Toggle auto-approval |
 | `/exit` | Quit |
 
 ## Notes
 
-- `/model` without an id opens the model picker in the TUI.
+- `/model`, `/effort`, `/theme`, and `/mode` without an argument open a picker in the TUI.
 - `/init` writes a project instruction file that is read automatically on later turns.
 - `/btw` sends the question with the current conversation as context but never appends the
   question or answer to the session.
@@ -56,7 +56,7 @@ Type `/` in the TUI to open the popup, or use the same names in the CLI.
   refuses to discard uncommitted work unless you pass `--force`.
 - `/review` collects staged or unstaged changes, skips lock files and build output, and
   restores the previous permission mode after the review turn.
-- `/think` accepts `none`, `minimal`, `low`, `medium`, `high`, and `max`; `off` aliases `none`, and
+- `/effort` accepts `none`, `minimal`, `low`, `medium`, `high`, and `max`; `off` aliases `none`, and
   `auto`/`default` resets to the model default.
 - `/budget` without arguments shows spend and remaining caps. Set one with
   `/budget session 5`, `/budget turn 0.50`, or `/budget daily 20`; use `off` to clear it.

@@ -119,7 +119,7 @@ export const COMMANDS: Command[] = [
   { name: "/resume", args: "<id>", description: "Switch to a saved session" },
   { name: "/plan", description: "Toggle read-only plan mode" },
   { name: "/mode", args: "[name]", description: "plan or build" },
-  { name: "/think", args: "[level]", description: "Reasoning effort: none…max" },
+  { name: "/effort", args: "[level]", description: "Reasoning effort: none…max" },
   { name: "/reasoning", description: "Toggle the reasoning trace" },
   { name: "/cost", description: "Token totals and estimated context" },
   { name: "/compact", description: "Summarize older messages to free context" },
@@ -224,7 +224,7 @@ export const SLASH_COMMANDS = [
   { command: "/tools", description: "List tools and their permission modes" },
   { command: "/connection", description: "Show and re-check the endpoint" },
   { command: "/reasoning", description: "Toggle the reasoning stream" },
-  { command: "/think [level]", description: "Show or set reasoning effort" },
+  { command: "/effort [level]", description: "Show or set reasoning effort" },
   { command: "/yolo", description: "Toggle auto-approval" },
   { command: "/exit", description: "Quit" },
 ];

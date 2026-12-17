@@ -29,6 +29,14 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 }
 
 impl Theme {
+    pub const ALL: [Theme; 5] = [
+        Self::JUSTCODE,
+        Self::MIDNIGHT,
+        Self::MONO,
+        Self::LIGHT,
+        Self::TERMINAL,
+    ];
+
     pub const JUSTCODE: Theme = Theme {
         name: "justcode",
         bg: rgb(9, 12, 18),
@@ -140,6 +148,17 @@ impl Theme {
             "light" | "day" | "paper" => Some(Self::LIGHT),
             "terminal" | "ansi" | "system" => Some(Self::TERMINAL),
             _ => None,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self.name {
+            "justcode" => "Default cool dark palette",
+            "midnight" => "Violet-tinted dark palette",
+            "mono" => "Neutral grayscale palette",
+            "light" => "Light paper palette",
+            "terminal" => "Use the terminal's own colours",
+            _ => "",
         }
     }
 

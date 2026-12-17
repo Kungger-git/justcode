@@ -83,6 +83,64 @@ impl App {
         )));
     }
 
+    pub fn show_effort_picker(&mut self) {
+        let current = self.reasoning_effort.as_deref().unwrap_or("default");
+        let choices = [
+            ("default", "Model default", "Use the model's default effort"),
+            (
+                "none",
+                "None",
+                "Disable reasoning when the model supports it",
+            ),
+            ("minimal", "Minimal", "Fastest reasoning"),
+            ("low", "Low", "Light reasoning"),
+            ("medium", "Medium", "Balanced reasoning"),
+            ("high", "High", "Deeper reasoning"),
+            ("max", "Max", "Most thorough reasoning"),
+        ];
+        let items = choices
+            .into_iter()
+            .map(|(id, label, description)| {
+                PickerItem::new(id, label)
+                    .description(description)
+                    .current(id == current)
+            })
+            .collect();
+        self.modal = Some(Modal::Picker(Picker::new(
+            PickerKind::Effort,
+            "reasoning effort",
+            items,
+        )));
+    }
+
+    pub fn show_theme_picker(&mut self) {
+        let items = Theme::ALL
+            .into_iter()
+            .map(|theme| {
+                PickerItem::new(theme.name, theme.name)
+                    .description(theme.description())
+                    .current(theme.name == self.theme.name)
+            })
+            .collect();
+        self.modal = Some(Modal::Picker(Picker::new(
+            PickerKind::Theme,
+            "theme",
+            items,
+        )));
+    }
+
+    pub fn show_mode_picker(&mut self) {
+        let items = [Mode::Plan, Mode::Build, Mode::Auto]
+            .into_iter()
+            .map(|mode| {
+                PickerItem::new(mode.name(), mode.title())
+                    .description(mode.description())
+                    .current(mode == self.mode)
+            })
+            .collect();
+        self.modal = Some(Modal::Picker(Picker::new(PickerKind::Mode, "mode", items)));
+    }
+
     pub(crate) fn handle_modal_key(&mut self, key: KeyEvent) -> Action {
         let modal = self.modal.clone();
         match modal {
@@ -314,6 +372,9 @@ impl App {
                 ),
                 Err(_) => Action::None,
             },
+            PickerKind::Effort => self.apply_effort(&item.id),
+            PickerKind::Theme => self.apply_theme(&item.id),
+            PickerKind::Mode => self.set_mode(&item.id),
         }
     }
 

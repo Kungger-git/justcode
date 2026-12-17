@@ -185,10 +185,10 @@ justcode --reasoning-effort high
 JUSTCODE_REASONING_EFFORT=low justcode
 ```
 
-Inside a session, `/think` shows the current level and `/think <level>` changes it:
-`none`, `minimal`, `low`, `medium`, `high`, or `max`. `off` is an alias for `none`, and
-`auto` (or `default`) resets to the model default. `/reasoning` is separate: it only
-controls whether the reasoning text is displayed.
+Inside the TUI, `/effort` opens a picker with the current level marked, while `/effort <level>`
+sets it directly in either interface: `none`, `minimal`, `low`, `medium`, `high`, or `max`.
+`off` is an alias for `none`, and `auto` (or `default`) resets to the model default.
+`/reasoning` is separate: it only controls whether the reasoning text is displayed.
 
 ## TUI
 
@@ -353,7 +353,7 @@ The TUI adds `--inline`; see [Inline mode](#inline-mode).
 | `/connection` | show and re-check the endpoint |
 | `/verbose` | toggle full tool output |
 | `/reasoning` | toggle the reasoning stream |
-| `/think [level]` | show or set reasoning effort (none, minimal, low, medium, high, max) |
+| `/effort [level]` | pick or set reasoning effort (none, minimal, low, medium, high, max) |
 | `/yolo` | toggle auto-approval |
 | `/exit` | quit |
 

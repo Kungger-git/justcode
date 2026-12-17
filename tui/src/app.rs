@@ -70,6 +70,30 @@ impl Mode {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Plan => "plan",
+            Mode::Build => "build",
+            Mode::Auto => "auto",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Mode::Plan => "Plan",
+            Mode::Build => "Build",
+            Mode::Auto => "Auto",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Mode::Plan => "Read-only planning and investigation",
+            Mode::Build => "Ask before edits and commands",
+            Mode::Auto => "Auto-approve low-risk tool calls",
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Mode> {
         match name
             .trim()

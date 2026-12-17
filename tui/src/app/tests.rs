@@ -232,16 +232,22 @@ fn slash_popup_filters_as_you_type() {
 #[test]
 fn exactly_typed_slash_command_runs_immediately() {
     let mut app = app();
-    app.composer.insert_str("/theme");
+    app.composer.insert_str("/theme light");
     app.handle_key(key(KeyCode::Enter));
     assert_eq!(app.theme.name, "light");
     assert!(app.composer_is_empty());
 }
 
 #[test]
-fn think_command_sets_effort_and_emits_a_command() {
+fn effort_replaces_think_in_the_command_list() {
+    assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/effort"));
+    assert!(SLASH_COMMANDS.iter().all(|(name, _)| *name != "/think"));
+}
+
+#[test]
+fn effort_command_sets_effort_and_emits_a_command() {
     let mut app = app();
-    app.composer.insert_str("/think high");
+    app.composer.insert_str("/effort high");
     let action = app.handle_key(key(KeyCode::Enter));
     match action {
         Action::Command { name, args, .. } => {
@@ -254,15 +260,103 @@ fn think_command_sets_effort_and_emits_a_command() {
 }
 
 #[test]
-fn think_off_maps_to_none() {
+fn effort_off_maps_to_none_and_default_clears_it() {
     let mut app = app();
-    app.composer.insert_str("/think off");
+    app.composer.insert_str("/effort off");
     let action = app.handle_key(key(KeyCode::Enter));
     let Action::Command { args, .. } = action else {
         panic!("expected a reasoning command");
     };
     assert_eq!(args["effort"], "none");
     assert_eq!(app.reasoning_effort.as_deref(), Some("none"));
+
+    app.composer.insert_str("/effort default");
+    let action = app.handle_key(key(KeyCode::Enter));
+    let Action::Command { args, .. } = action else {
+        panic!("expected a reasoning command");
+    };
+    assert!(args["effort"].is_null());
+    assert_eq!(app.reasoning_effort, None);
+}
+
+#[test]
+fn effort_without_argument_opens_a_picker_and_applies_selection() {
+    let mut app = app();
+    app.reasoning_effort = Some("high".to_string());
+    app.composer.insert_str("/effort");
+    assert!(matches!(app.handle_key(key(KeyCode::Enter)), Action::None));
+    match &app.modal {
+        Some(Modal::Picker(picker)) => {
+            assert_eq!(picker.kind, PickerKind::Effort);
+            assert_eq!(picker.items.len(), 7);
+            let current = picker.items.iter().find(|item| item.current).unwrap();
+            assert_eq!(current.id, "high");
+        }
+        other => panic!("expected the effort picker, got {other:?}"),
+    }
+
+    for character in "low".chars() {
+        app.handle_key(key(KeyCode::Char(character)));
+    }
+    let action = app.handle_key(key(KeyCode::Enter));
+    let Action::Command { name, args, .. } = action else {
+        panic!("expected a reasoning command");
+    };
+    assert_eq!(name, "reasoning.effort");
+    assert_eq!(args["effort"], "low");
+    assert_eq!(app.reasoning_effort.as_deref(), Some("low"));
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn theme_without_argument_opens_a_picker_and_applies_selection() {
+    let mut app = app();
+    app.composer.insert_str("/theme");
+    assert!(matches!(app.handle_key(key(KeyCode::Enter)), Action::None));
+    match &app.modal {
+        Some(Modal::Picker(picker)) => {
+            assert_eq!(picker.kind, PickerKind::Theme);
+            assert_eq!(picker.items.len(), Theme::ALL.len());
+            let current = picker.items.iter().find(|item| item.current).unwrap();
+            assert_eq!(current.id, "mono");
+        }
+        other => panic!("expected the theme picker, got {other:?}"),
+    }
+
+    for character in "light".chars() {
+        app.handle_key(key(KeyCode::Char(character)));
+    }
+    assert!(matches!(app.handle_key(key(KeyCode::Enter)), Action::None));
+    assert_eq!(app.theme.name, "light");
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn mode_without_argument_opens_a_picker_and_switches_mode() {
+    let mut app = app();
+    app.composer.insert_str("/mode");
+    assert!(matches!(app.handle_key(key(KeyCode::Enter)), Action::None));
+    match &app.modal {
+        Some(Modal::Picker(picker)) => {
+            assert_eq!(picker.kind, PickerKind::Mode);
+            assert_eq!(picker.items.len(), 3);
+            let current = picker.items.iter().find(|item| item.current).unwrap();
+            assert_eq!(current.id, "plan");
+        }
+        other => panic!("expected the mode picker, got {other:?}"),
+    }
+
+    for character in "auto".chars() {
+        app.handle_key(key(KeyCode::Char(character)));
+    }
+    let action = app.handle_key(key(KeyCode::Enter));
+    let Action::Command { name, args, .. } = action else {
+        panic!("expected a mode command");
+    };
+    assert_eq!(name, "mode.set");
+    assert_eq!(args["mode"], "auto");
+    assert_eq!(app.mode, Mode::Auto);
+    assert!(app.modal.is_none());
 }
 
 #[test]

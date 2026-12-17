@@ -30,9 +30,9 @@ JUSTCODE_REASONING_EFFORT=low justcode
 Inside a session:
 
 ```text
-/think          # show the current level
-/think high     # change it
-/think auto     # reset to the model default
+/effort          # pick a level in the TUI
+/effort high     # change it directly
+/effort auto     # reset to the model default
 ```
 
 ## Display vs effort
@@ -41,12 +41,12 @@ These are separate controls:
 
 | Control | What it does |
 | --- | --- |
-| `/think <level>` | Sets reasoning effort |
+| `/effort <level>` | Sets reasoning effort |
 | `/reasoning` | Toggles whether reasoning text is displayed |
 | `Alt+Y` | Toggles reasoning display in the TUI |
 | `--reasoning` | Shows the reasoning stream in the CLI |
 
 <Callout type="note">
 Not every model supports every effort level. If the endpoint rejects a level, choose a lower one or
-reset with `/think auto`.
+reset with `/effort auto`.
 </Callout>

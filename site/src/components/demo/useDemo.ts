@@ -545,7 +545,7 @@ export function useDemo() {
           }
           return;
         }
-        case "/think": {
+        case "/effort": {
           const next = arg.toLowerCase();
           if (EFFORTS.includes(next) || next === "off" || next === "auto" || next === "default") {
             const value =

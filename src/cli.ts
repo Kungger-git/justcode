@@ -73,7 +73,7 @@ ${style.bold("Slash commands")}  /help /clear /compact /model /models /sessions
                      /budget /fallback /critic /goal
                      /rename /delete /export /audit /init /tools
                      /checkpoints /checkpoint /rewind /skills /agents /ps /mcp
-                     /worktree /review /connection /verbose /reasoning /think /yolo /exit
+                     /worktree /review /connection /verbose /reasoning /effort /yolo /exit
 
 ${style.bold("Composer")}  prefix ! to run a shell command, use @path to attach a file
 `;
@@ -827,11 +827,10 @@ async function main(): Promise<void> {
         });
         success(config.showReasoning ? "Reasoning stream on." : "Reasoning stream off.");
         return true;
-      case "/think":
       case "/effort": {
         if (!value) {
           info(`Reasoning effort: ${config.reasoningEffort ?? "model default"}.`);
-          info("Set with /think <none|minimal|low|medium|high|max> (or off).");
+          info("Set with /effort <none|minimal|low|medium|high|max> (or off).");
           return true;
         }
         try {

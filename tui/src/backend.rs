@@ -28,8 +28,8 @@ pub struct BackendOptions {
     pub api_key: Option<String>,
     pub profile: Option<String>,
     pub yolo: bool,
-    pub plan: bool,
-    pub auto: bool,
+    /// Explicit approval-mode flag; omitted to let the backend use its saved mode.
+    pub mode: Option<String>,
     pub reasoning: bool,
     pub reasoning_effort: Option<String>,
     pub resume: Option<String>,
@@ -145,12 +145,14 @@ impl Backend {
         if options.yolo {
             command.arg("--yolo");
         }
-        if options.plan {
-            command.arg("--plan");
-        } else if options.auto {
-            command.arg("--auto");
-        } else {
-            command.arg("--build");
+        if let Some(mode) = options.mode.as_deref() {
+            let flag = match mode {
+                "plan" => "--plan",
+                "build" => "--build",
+                "auto" => "--auto",
+                other => return Err(anyhow!("unknown approval mode {other:?}")),
+            };
+            command.arg(flag);
         }
         if options.reasoning {
             command.arg("--reasoning");

@@ -215,9 +215,11 @@ Later wins:
 1. Built-in defaults.
 2. `~/.config/justcode/config.json` (or `$XDG_CONFIG_HOME/justcode/config.json`).
 3. `justcode.json` in the working directory.
-4. `~/.env`, then `./.env` (project wins; real environment variables win over both).
-5. Environment variables.
-6. Command-line flags.
+4. Remembered runtime choices in `~/.config/justcode/preferences.json` (model, effort, approval
+   mode, and reasoning visibility).
+5. `~/.env`, then `./.env` (project wins; real environment variables win over both).
+6. Environment variables.
+7. Command-line flags.
 
 ## Environment overrides
 

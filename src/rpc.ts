@@ -382,6 +382,7 @@ try {
     args,
     ui: undefined as unknown as AgentUI,
     events: {},
+    persistPreferences: true,
   });
   ui = new RpcUI(cwd, controller.config);
   controller.ui = ui;

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { loadDotEnv } from "./dotenv.ts";
+import { loadPreferences } from "./preferences.ts";
 
 export type PermissionMode = "allow" | "ask" | "deny";
 
@@ -239,6 +240,8 @@ export interface Config {
   compactAt: number;
   maxRetries: number;
   yolo: boolean;
+  /** Initial approval mode; defaults to plan unless overridden by a flag. */
+  mode?: "plan" | "build" | "auto";
   allowOutsideWorkspace: boolean;
   showReasoning: boolean;
   reasoningEffort: ReasoningEffort | undefined;
@@ -380,6 +383,7 @@ export function defaultConfig(): Config {
     compactAt: 0.8,
     maxRetries: 4,
     yolo: false,
+    mode: undefined,
     allowOutsideWorkspace: false,
     showReasoning: false,
     reasoningEffort: undefined,
@@ -687,6 +691,21 @@ function merge(base: Config, override: Record<string, unknown>): Config {
       const cacheWrite = optionalPrice("cacheWrite");
       if (cacheRead !== undefined) next.pricing.cacheRead = cacheRead;
       if (cacheWrite !== undefined) next.pricing.cacheWrite = cacheWrite;
+      continue;
+    }
+    if (key === "mode") {
+      if (value === null || value === "") {
+        next.mode = undefined;
+        continue;
+      }
+      if (
+        value !== "plan" &&
+        value !== "build" &&
+        value !== "auto"
+      ) {
+        throw new Error('Invalid mode. Use "plan", "build", or "auto".');
+      }
+      next.mode = value;
       continue;
     }
     if (key === "reasoningEffort") {
@@ -1422,6 +1441,18 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): Config
 
   const project = readJson(projectConfigPath(cwd));
   if (project) config = merge(config, project);
+
+  // Remembered runtime choices beat static config defaults, but stay below
+  // profiles, environment variables, and command-line flags.
+  const preferences = loadPreferences({ home, env });
+  if (preferences.model !== undefined) config.model = preferences.model;
+  if (preferences.reasoningEffort !== undefined) {
+    config.reasoningEffort = preferences.reasoningEffort ?? undefined;
+  }
+  if (preferences.mode !== undefined) config.mode = preferences.mode;
+  if (preferences.showReasoning !== undefined) {
+    config.showReasoning = preferences.showReasoning;
+  }
 
   const profile = lookup("JUSTCODE_PROFILE") ?? config.profile;
   if (profile) applyProfile(config, profile);

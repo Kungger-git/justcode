@@ -95,8 +95,9 @@ export class AcpServer {
     this.baseArgs.acp = true;
     this.baseArgs.print = false;
     // The CLI defaults to plan mode. Editor clients expect to be able to make
-    // changes, so ACP starts in build mode unless --plan or --auto is given.
-    if (!argv.includes("--plan") && !this.baseArgs.auto) this.baseArgs.plan = false;
+    // changes, so ACP starts in build mode unless a mode flag is given.
+    if (!this.baseArgs.mode) this.baseArgs.mode = "build";
+    this.baseArgs.plan = this.baseArgs.mode === "plan";
   }
 
   start(): void {
@@ -280,6 +281,7 @@ export class AcpServer {
       events: {
         onNotice: (text) => process.stderr.write(`justcode acp: ${text}\n`),
       },
+      persistPreferences: true,
     });
     ref.value = controller.session.id;
     const session: AcpSession = {
@@ -310,6 +312,7 @@ export class AcpServer {
       events: {
         onNotice: (text) => process.stderr.write(`justcode acp: ${text}\n`),
       },
+      persistPreferences: true,
     });
     ref.value = controller.session.id;
     return controller;

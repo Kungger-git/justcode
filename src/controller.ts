@@ -53,6 +53,8 @@ import {
 import { ModelRegistry } from "./models/registry.ts";
 import { ensureRunaiServer } from "./runai-server.ts";
 import { PermissionManager } from "./permissions.ts";
+import { updatePreferences } from "./preferences.ts";
+import type { Preferences } from "./preferences.ts";
 import { PricingResolver } from "./pricing.ts";
 import { createProvider } from "./provider.ts";
 import { collectReview, inGitRepository, reviewPrompt } from "./review.ts";
@@ -101,6 +103,8 @@ export interface ControllerOptions {
   args: CommonArgs;
   ui: AgentUI;
   events?: ControllerEvents;
+  /** Persist runtime setting changes for the next launch. */
+  persistPreferences?: boolean;
 }
 
 export type PromptMode = "run" | "queue" | "steer";
@@ -171,9 +175,11 @@ export class Controller {
   private agentLimiters = new Map<string, ConcurrencyLimiter>();
   private primaryEndpoint: PrimaryEndpoint;
   private activeLocal: ModelInfo | undefined;
+  private persistPreferences: boolean;
 
   constructor(options: ControllerOptions) {
     this.cwd = options.cwd;
+    this.persistPreferences = options.persistPreferences === true;
     if (options.args.worktree) {
       const baseConfig = loadConfig(options.cwd);
       const worktree = findWorktree(options.cwd, baseConfig.worktree, options.args.worktree);
@@ -197,9 +203,13 @@ export class Controller {
     applyArgsToConfig(this.config, options.args);
     applyOpenRouterKey(this.config, { cwd: this.cwd });
 
+    const configuredModel = this.config.model;
     this.session = this.createSession(options.args);
     if (options.args.model) this.session.model = this.config.model;
     else if (this.session.model !== this.config.model) this.config.model = this.session.model;
+    if (!options.args.model && this.config.model !== configuredModel) {
+      this.rememberPreferences({ model: this.config.model });
+    }
 
     this.primaryEndpoint = {
       baseUrl: this.config.baseUrl,
@@ -235,10 +245,12 @@ export class Controller {
     this.budget.resetSessionSpend(this.session.totalCostUsd());
     this.critic = new Critic(this.config, this.budget, (text) => this.ui.onNotice?.(text));
 
+    const initialMode =
+      this.config.mode ?? (options.args.auto ? "auto" : options.args.plan ? "plan" : "build");
     this.permissions = new PermissionManager(
       this.config,
-      options.args.plan && !options.args.auto,
-      options.args.auto ? "auto" : undefined,
+      initialMode === "plan",
+      initialMode,
     );
     this.classifier = new RiskClassifier(this.config, this.provider, this.budget);
     this.audit = new AuditLog(this.session.id, { enabled: auditEnabled() });
@@ -414,6 +426,7 @@ export class Controller {
     this.audit.setSession(session.id);
     this.audit.event("session", audit);
     const endpointChanged = this.applyEndpointForModel(session.model);
+    this.rememberPreferences({ model: this.config.model });
     if (endpointChanged) {
       this.rebuildProviderRuntime();
     } else {
@@ -658,6 +671,15 @@ export class Controller {
     this.agent = this.buildAgent();
   }
 
+  private rememberPreferences(patch: Preferences): void {
+    if (!this.persistPreferences) return;
+    try {
+      updatePreferences(patch);
+    } catch (error) {
+      this.ui.onNotice?.(`Could not save setting: ${messageOf(error)}`);
+    }
+  }
+
   async command(name: string, rawArgs: unknown = {}): Promise<unknown> {
     const args = parseArgsObject(rawArgs);
     switch (name) {
@@ -684,6 +706,7 @@ export class Controller {
           .catch(() => {
             // Context length and pricing are optional.
           });
+        this.rememberPreferences({ model: this.config.model });
         this.events.onModel?.(this.config.model);
         this.emitState();
         return { model: this.config.model };
@@ -939,11 +962,13 @@ export class Controller {
         if (!this.permissions.setMode(mode)) {
           throw new Error(`Unknown mode "${mode}". Use plan, build, or auto.`);
         }
+        this.config.mode = this.permissions.mode();
         this.audit.event("mode", {
           action: "set",
           plan: this.permissions.isPlanMode(),
           mode: this.permissions.mode(),
         });
+        this.rememberPreferences({ mode: this.permissions.mode() });
         this.emitState();
         return { mode: this.permissions.mode() };
       }
@@ -954,6 +979,7 @@ export class Controller {
         return { yolo: this.config.yolo };
       case "reasoning.set":
         this.config.showReasoning = args.enabled === true;
+        this.rememberPreferences({ showReasoning: this.config.showReasoning });
         this.emitState();
         return { reasoning: this.config.showReasoning };
       case "reasoning.effort": {
@@ -974,6 +1000,7 @@ export class Controller {
         } else throw new Error("effort must be a string or null.");
         this.config.reasoningEffort = effort;
         this.provider.setReasoningEffort(effort);
+        this.rememberPreferences({ reasoningEffort: effort ?? null });
         this.emitState();
         return { reasoning_effort: effort ?? null };
       }

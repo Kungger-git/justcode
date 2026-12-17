@@ -16,6 +16,8 @@ export interface CommonArgs {
   yolo: boolean;
   plan: boolean;
   auto: boolean;
+  /** Approval mode explicitly selected by a command-line flag. */
+  mode?: "plan" | "build" | "auto";
   worktree: string | undefined;
   acp: boolean;
   inline: boolean;
@@ -125,14 +127,17 @@ export function parseArgs(argv: string[], options: ParseOptions = {}): CommonArg
         break;
       case "--plan":
         args.plan = true;
+        args.mode = "plan";
         break;
       case "--build":
         args.plan = false;
+        args.mode = "build";
         break;
       case "--auto":
       case "--auto-approve":
         args.auto = true;
         args.plan = false;
+        args.mode = "auto";
         break;
       case "--worktree":
         args.worktree = argv[++i];
@@ -244,4 +249,5 @@ export function applyArgsToConfig(config: Config, args: CommonArgs): void {
   if (args.yolo) config.yolo = true;
   if (args.reasoning) config.showReasoning = true;
   if (args.reasoningEffort !== undefined) config.reasoningEffort = args.reasoningEffort;
+  if (args.mode) config.mode = args.mode;
 }

@@ -99,9 +99,11 @@ Configuration is resolved in this order (later wins):
    `deepseek/deepseek-v4.1-flash-1017`.
 2. `~/.config/justcode/config.json` (or `$XDG_CONFIG_HOME/justcode/config.json`).
 3. `justcode.json` in the working directory.
-4. `~/.env`, then `./.env` (the project file wins; real environment variables win over both).
-5. Environment variables.
-6. Command-line flags.
+4. Remembered runtime choices in `~/.config/justcode/preferences.json` (model, effort, approval
+   mode, and reasoning visibility).
+5. `~/.env`, then `./.env` (the project file wins; real environment variables win over both).
+6. Environment variables.
+7. Command-line flags.
 
 | Setting | Flag | Environment | Config key |
 | --- | --- | --- | --- |
@@ -279,7 +281,10 @@ total, workspace only). The `@` popup ranks files with a fuzzy match.
 Themes: `mono` (default, monochrome chrome with colored accents), `justcode`, `midnight`,
 `light` for bright terminals, and `terminal`, which leaves colours to your emulator. Select
 one with `--theme` or cycle with `Alt+T`; the choice is saved to
-`~/.config/justcode/config.json`.
+`~/.config/justcode/config.json`. The last model, reasoning effort, approval mode
+(`plan`, `build`, or `auto`), and reasoning visibility are remembered in
+`~/.config/justcode/preferences.json`. Explicit environment variables and command-line flags
+override those remembered choices for that run.
 
 Backend selection can be overridden with `--backend <path/to/src/rpc.ts>` or
 `JUSTCODE_BACKEND`. `JUSTCODE_TUI` selects the TUI binary for the `justcode` launcher.

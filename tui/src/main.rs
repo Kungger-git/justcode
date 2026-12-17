@@ -222,6 +222,15 @@ async fn main() -> Result<()> {
         None => BackendOptions::find_script()?,
     };
 
+    let mode = if args.plan {
+        Some("plan".to_string())
+    } else if args.build {
+        Some("build".to_string())
+    } else if args.auto {
+        Some("auto".to_string())
+    } else {
+        None
+    };
     let options = BackendOptions {
         script,
         cwd: cwd.clone(),
@@ -230,8 +239,7 @@ async fn main() -> Result<()> {
         api_key: args.api_key,
         profile: args.profile,
         yolo: args.yolo,
-        plan: !args.build && !args.auto,
-        auto: args.auto,
+        mode,
         reasoning: args.reasoning,
         reasoning_effort: args.reasoning_effort,
         resume: args.resume,

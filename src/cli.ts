@@ -481,6 +481,7 @@ async function main(): Promise<void> {
       cwd,
       args,
       ui: undefined as unknown as AgentUI,
+      persistPreferences: true,
     });
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));

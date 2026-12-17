@@ -422,21 +422,30 @@ function formatModels(models: ModelInfo[], active: string): string {
     return (
       `  ${model.id === active ? style.green("*") : " "} ${style.bold(model.id)}` +
       (context ? style.dim(`  ${Math.round(context / 1000)}k context`) : "") +
+      (model.source === "local" ? style.dim("  local") : "") +
       (model.capabilities.vision ? style.dim("  vision") : "") +
       (model.capabilities.reasoning ? style.dim("  reasoning") : "")
     );
   };
-  const free = models.filter((model) => model.id.includes("free"));
-  const paid = models.filter((model) => !model.id.includes("free"));
-  return (
+  const local = models.filter((model) => model.source === "local");
+  const remote = models.filter((model) => model.source !== "local");
+  const free = remote.filter((model) => model.id.includes("free"));
+  const paid = remote.filter((model) => !model.id.includes("free"));
+  const sections: string[] = [];
+  if (local.length > 0) {
+    sections.push(style.bold("Local models") + "\n" + local.map(format).join("\n"));
+  }
+  sections.push(
     style.bold("Free models") +
-    "\n" +
-    (free.length > 0 ? free.map(format).join("\n") : "  (none advertised)") +
-    "\n" +
-    style.bold("\nOther models") +
-    "\n" +
-    (paid.length > 0 ? paid.slice(0, 30).map(format).join("\n") : "  (none advertised)")
+      "\n" +
+      (free.length > 0 ? free.map(format).join("\n") : "  (none advertised)"),
   );
+  sections.push(
+    style.bold("Other models") +
+      "\n" +
+      (paid.length > 0 ? paid.slice(0, 30).map(format).join("\n") : "  (none advertised)"),
+  );
+  return sections.join("\n\n");
 }
 
 async function main(): Promise<void> {

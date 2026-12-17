@@ -34,6 +34,7 @@
       "properties": {
         "role": { "type": "string" },
         "content": { "type": ["string", "null"] },
+        "display": { "type": ["string", "null"] },
         "tool_call_id": { "type": ["string", "null"] },
         "tool_calls": {
           "type": "array",
@@ -46,7 +47,8 @@
       "properties": {
         "id": { "type": "string" },
         "name": { "type": ["string", "null"] },
-        "context": { "type": ["integer", "null"] }
+        "context": { "type": ["integer", "null"] },
+        "source": { "type": ["string", "null"] }
       }
     },
     "SessionSummary": {
@@ -98,6 +100,14 @@
       "type": "object",
       "properties": {
         "type": { "const": "text" },
+        "text": { "type": "string" }
+      },
+      "required": ["type", "text"]
+    },
+    "TextReplaceEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "text_replace" },
         "text": { "type": "string" }
       },
       "required": ["type", "text"]
@@ -330,6 +340,7 @@
       "oneOf": [
         { "$ref": "#/$defs/ReadyEvent" },
         { "$ref": "#/$defs/TextEvent" },
+        { "$ref": "#/$defs/TextReplaceEvent" },
         { "$ref": "#/$defs/ReasoningEvent" },
         { "$ref": "#/$defs/ToolStartEvent" },
         { "$ref": "#/$defs/ToolEndEvent" },

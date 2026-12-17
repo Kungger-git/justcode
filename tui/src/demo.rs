@@ -12,6 +12,7 @@ pub fn model(id: &str, name: &str, context: u64) -> ModelInfo {
         id: id.to_string(),
         name: Some(name.to_string()),
         context: Some(context),
+        source: None,
     }
 }
 

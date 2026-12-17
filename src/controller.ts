@@ -42,7 +42,16 @@ import { LspManager } from "./lsp/manager.ts";
 import { McpManager } from "./mcp/manager.ts";
 import { expandMentions, listFiles } from "./mentions.ts";
 import type { ModelInfo } from "./models/types.ts";
+import {
+  discoverLocalModels,
+  mergeModelLists,
+  runaiApiKey,
+  runaiBaseUrl,
+  runaiContextSize,
+  runaiMaxTokens,
+} from "./models/local.ts";
 import { ModelRegistry } from "./models/registry.ts";
+import { ensureRunaiServer } from "./runai-server.ts";
 import { PermissionManager } from "./permissions.ts";
 import { PricingResolver } from "./pricing.ts";
 import { createProvider } from "./provider.ts";
@@ -102,6 +111,14 @@ export interface PromptOptions {
   signal?: AbortSignal;
 }
 
+interface PrimaryEndpoint {
+  baseUrl: string;
+  apiKey: string | undefined;
+  provider: Config["provider"];
+  maxTokens: number;
+  contextWindow: number;
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -152,6 +169,8 @@ export class Controller {
   private subagent: SubagentFactory;
   private subagentLimiter: ConcurrencyLimiter;
   private agentLimiters = new Map<string, ConcurrencyLimiter>();
+  private primaryEndpoint: PrimaryEndpoint;
+  private activeLocal: ModelInfo | undefined;
 
   constructor(options: ControllerOptions) {
     this.cwd = options.cwd;
@@ -181,6 +200,15 @@ export class Controller {
     this.session = this.createSession(options.args);
     if (options.args.model) this.session.model = this.config.model;
     else if (this.session.model !== this.config.model) this.config.model = this.session.model;
+
+    this.primaryEndpoint = {
+      baseUrl: this.config.baseUrl,
+      apiKey: this.config.apiKey,
+      provider: this.config.provider,
+      maxTokens: this.config.maxTokens,
+      contextWindow: this.config.contextWindow,
+    };
+    this.applyEndpointForModel(this.config.model);
 
     this.provider = createProvider(this.config);
     this.provider.setModel(this.config.model);
@@ -235,6 +263,91 @@ export class Controller {
     });
     this.agent = this.buildAgent();
     void this.pricingResolver.load();
+  }
+
+  /** Local GGUF files currently on disk (re-read so new downloads appear). */
+  private localCatalog(): ModelInfo[] {
+    if (!this.config.localModels.enabled) return [];
+    return discoverLocalModels({ dir: this.config.localModels.dir });
+  }
+
+  private findLocalModel(id: string): ModelInfo | undefined {
+    return this.localCatalog().find((model) => model.id === id);
+  }
+
+  private applyLocalConfig(local: ModelInfo): void {
+    const env = process.env;
+    this.config.baseUrl = runaiBaseUrl({ env });
+    this.config.provider = "openai-chat";
+    this.config.apiKey = runaiApiKey({ env });
+    this.config.contextWindow = local.contextWindow ?? runaiContextSize({ env });
+    const localMax = local.maxOutputTokens ?? runaiMaxTokens({ env });
+    this.config.maxTokens = Math.max(
+      1,
+      Math.min(this.primaryEndpoint.maxTokens, localMax, this.config.contextWindow),
+    );
+  }
+
+  private applyPrimaryConfig(): void {
+    this.config.baseUrl = this.primaryEndpoint.baseUrl;
+    this.config.apiKey = this.primaryEndpoint.apiKey;
+    this.config.provider = this.primaryEndpoint.provider;
+    this.config.maxTokens = this.primaryEndpoint.maxTokens;
+    this.config.contextWindow = this.primaryEndpoint.contextWindow;
+  }
+
+  /** Point config at the endpoint that owns the model id. Returns true when it changed. */
+  private applyEndpointForModel(model: string): boolean {
+    const previousBaseUrl = this.config.baseUrl;
+    const previousLocal = this.activeLocal?.id;
+    const local = this.findLocalModel(model);
+    if (local) {
+      this.activeLocal = local;
+      this.applyLocalConfig(local);
+      this.config.model = model;
+      return previousLocal !== local.id || previousBaseUrl !== this.config.baseUrl;
+    }
+    if (this.activeLocal) {
+      this.activeLocal = undefined;
+      this.applyPrimaryConfig();
+      this.config.model = model;
+      return true;
+    }
+    this.config.model = model;
+    return false;
+  }
+
+  private async ensureLocalServer(local: ModelInfo): Promise<void> {
+    if (!local.localPath) {
+      throw new Error(`Local model "${local.id}" has no file path.`);
+    }
+    await ensureRunaiServer({
+      env: process.env,
+      modelPath: local.localPath,
+      autoServe: this.config.localModels.autoServe,
+    });
+  }
+
+  /** Replace provider-bound collaborators after an endpoint switch. */
+  private rebuildProviderRuntime(): void {
+    this.provider = createProvider(this.config);
+    this.provider.setModel(this.config.model);
+    this.provider.setSessionId(this.session.id);
+    this.provider.setNoticeHandler((text) => this.ui.onNotice?.(text));
+    this.registry = new ModelRegistry({
+      baseUrl: this.config.baseUrl,
+      provider: this.provider.kind,
+      fallbackContext: this.config.contextWindow,
+      fetch: async (signal) => this.provider.listModels(signal),
+    });
+    this.pricingResolver = new PricingResolver(this.config, this.provider);
+    const cached = this.registry.list();
+    const local = this.localCatalog();
+    if (cached.length > 0 || local.length > 0) {
+      this.pricingResolver.setModels([...local, ...cached]);
+    }
+    this.classifier = new RiskClassifier(this.config, this.provider, this.budget);
+    this.agent = this.buildAgent();
   }
 
   /** The active model followed by its fallback chain, without duplicates. */
@@ -300,8 +413,12 @@ export class Controller {
     this.session = session;
     this.audit.setSession(session.id);
     this.audit.event("session", audit);
-    this.config.model = session.model;
-    this.provider.setModel(this.config.model);
+    const endpointChanged = this.applyEndpointForModel(session.model);
+    if (endpointChanged) {
+      this.rebuildProviderRuntime();
+    } else {
+      this.provider.setModel(this.config.model);
+    }
     this.provider.setSessionId(session.id);
     this.budget.resetSessionSpend(session.totalCostUsd());
     this.budget.setModels(this.modelChain());
@@ -413,6 +530,7 @@ export class Controller {
       return { queued: true };
     }
 
+    if (this.activeLocal) await this.ensureLocalServer(this.activeLocal);
     const controller = new AbortController();
     this.currentController = controller;
     this.running = true;
@@ -483,6 +601,7 @@ export class Controller {
   async checkConnection(): Promise<void> {
     this.events.onConnection?.("checking");
     try {
+      if (this.activeLocal) await this.ensureLocalServer(this.activeLocal);
       const models = await this.loadModels();
       this.applyModelContext(models);
       this.agent.setPricing(this.pricingResolver.cached(this.config.model));
@@ -498,7 +617,15 @@ export class Controller {
   }
 
   async loadModels(force = false): Promise<ModelInfo[]> {
-    const models = await this.registry.load({ force });
+    const local = this.localCatalog();
+    let remote: ModelInfo[] = [];
+    try {
+      remote = await this.registry.load({ force });
+    } catch (error) {
+      if (local.length === 0) throw error;
+      remote = this.registry.list();
+    }
+    const models = mergeModelLists(remote, local);
     this.pricingResolver.setModels(models);
     this.applyModelContext(models);
     return models;
@@ -537,7 +664,16 @@ export class Controller {
       case "model.set": {
         const model = stringArg(args, "model").trim();
         if (!model) throw new Error("model is required.");
-        this.agent.setModel(model);
+        const local = this.findLocalModel(model);
+        if (local) await this.ensureLocalServer(local);
+        const endpointChanged = this.applyEndpointForModel(model);
+        this.session.model = model;
+        if (endpointChanged) {
+          this.session.save();
+          this.rebuildProviderRuntime();
+        } else {
+          this.agent.setModel(model);
+        }
         this.agent.setPricing(this.pricingResolver.cached(this.config.model));
         this.budget.setModels(this.modelChain());
         void this.loadModels()

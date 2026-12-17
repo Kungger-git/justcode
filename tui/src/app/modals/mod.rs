@@ -28,8 +28,15 @@ impl App {
                 if let Some(name) = &model.name {
                     item = item.description(name.clone());
                 }
+                let mut meta = Vec::new();
+                if model.source.as_deref() == Some("local") {
+                    meta.push("local".to_string());
+                }
                 if let Some(context) = model.context {
-                    item = item.meta(format!("ctx {}", short_tokens(context)));
+                    meta.push(format!("ctx {}", short_tokens(context)));
+                }
+                if !meta.is_empty() {
+                    item = item.meta(meta.join("  ·  "));
                 }
                 item
             })

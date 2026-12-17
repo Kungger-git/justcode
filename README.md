@@ -139,6 +139,39 @@ Local server, no key:
 JUSTCODE_BASE_URL=http://127.0.0.1:8000/v1 justcode --cli -m local-model -y "hello"
 ```
 
+### Local runai models
+
+If you use [runai](https://canirun.ai/runai/), justcode automatically discovers every
+`*.gguf` file in `$RUNAI_MODEL_DIR` (default `~/.runai/models`) and lists it alongside the
+remote models in `/models` and the TUI picker. Selecting a local model switches justcode to
+`http://127.0.0.1:$RUNAI_PORT/v1` (default port `11435`), using `RUNAI_API_KEY` when set and
+never sending an OpenRouter key to the local server.
+
+```bash
+justcode -m qwen3.5-4b
+justcode --cli -m qwen3.5-4b -y "hello"
+```
+
+If the runai API is not already running, justcode starts it with
+`runai serve --detach --model <path>`. Local models use the server's `RUNAI_CONTEXT_SIZE`
+(default `4096`) and `RUNAI_MAX_TOKENS` (default `2048`) limits. Because runai does not
+support native OpenAI tool calling, justcode adds a compact text tool-call prompt, trims
+long project instructions, and converts tool history into runai's `system`/`user`/`assistant`
+format. justcode also clamps `max_tokens` so the prompt and answer fit the context window.
+
+Pick a GGUF that fits the machine's RAM/VRAM. runai closes requests that produce no output
+for 120 seconds; a model that spills into swap may time out before its first token. Use a
+smaller quantized model or raise `RUNAI_MAX_TOKENS`/`RUNAI_CONTEXT_SIZE` only when the
+hardware can support it.
+
+Configure discovery with `localModels` in `justcode.json` or the environment:
+
+| Setting | Environment | Config key | Default |
+| --- | --- | --- | --- |
+| Enable local models | `JUSTCODE_LOCAL_MODELS=0` | `localModels.enabled` | `true` |
+| Start runai automatically | `JUSTCODE_LOCAL_AUTOSERVE=0` | `localModels.autoServe` | `true` |
+| Model directory | `JUSTCODE_LOCAL_MODEL_DIR`, `RUNAI_MODEL_DIR` | `localModels.dir` | `~/.runai/models` |
+
 If the endpoint returns 401 or 403, set `apiKey`/`--api-key`, or point justcode at an
 endpoint that does not require authentication.
 

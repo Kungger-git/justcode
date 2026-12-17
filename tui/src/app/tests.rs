@@ -393,6 +393,66 @@ fn history_search_filters_and_inserts_a_prompt() {
 }
 
 #[test]
+fn text_replace_finalizes_or_removes_streamed_text() {
+    let mut app = app();
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::Text {
+        text: "<tool_call>raw".to_string(),
+    });
+    app.on_event(Event::TextReplace {
+        text: String::new(),
+    });
+    assert!(app.entries.is_empty());
+
+    app.on_event(Event::Text {
+        text: "escaped\\nraw".to_string(),
+    });
+    app.on_event(Event::TextReplace {
+        text: "formatted\nraw".to_string(),
+    });
+    assert_eq!(app.entries.len(), 1);
+    match &app.entries[0] {
+        Entry::Assistant(text) => assert_eq!(text, "formatted\nraw"),
+        other => panic!("expected assistant text, got {other:?}"),
+    }
+}
+
+#[test]
+fn history_prefers_formatted_display_text() {
+    let mut app = app();
+    app.on_event(Event::History {
+        messages: vec![
+            crate::protocol::HistoryMessage {
+                role: "assistant".to_string(),
+                content: Some(
+                    "<tool_call>{\"name\":\"write\",\"arguments\":{}}</tool_call>".to_string(),
+                ),
+                display: Some(String::new()),
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            },
+            crate::protocol::HistoryMessage {
+                role: "assistant".to_string(),
+                content: Some("raw\\nescaped".to_string()),
+                display: Some("clean\ntext".to_string()),
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            },
+        ],
+    });
+    let assistant: Vec<&String> = app
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Assistant(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assistant.len(), 1);
+    assert_eq!(assistant[0], "clean\ntext");
+}
+
+#[test]
 fn resumed_history_replays_tool_cards_and_results() {
     let mut app = app();
     app.on_event(Event::History {
@@ -400,12 +460,14 @@ fn resumed_history_replays_tool_cards_and_results() {
             crate::protocol::HistoryMessage {
                 role: "user".to_string(),
                 content: Some("read the file".to_string()),
+                display: None,
                 tool_call_id: None,
                 tool_calls: Vec::new(),
             },
             crate::protocol::HistoryMessage {
                 role: "assistant".to_string(),
                 content: None,
+                display: None,
                 tool_call_id: None,
                 tool_calls: vec![crate::protocol::HistoryToolCall {
                     id: "call_1".to_string(),
@@ -416,6 +478,7 @@ fn resumed_history_replays_tool_cards_and_results() {
             crate::protocol::HistoryMessage {
                 role: "tool".to_string(),
                 content: Some("Error: missing file".to_string()),
+                display: None,
                 tool_call_id: Some("call_1".to_string()),
                 tool_calls: Vec::new(),
             },
@@ -445,18 +508,21 @@ fn resumed_session_prompts_are_searchable() {
             crate::protocol::HistoryMessage {
                 role: "user".to_string(),
                 content: Some("fix the parser regression".to_string()),
+                display: None,
                 tool_call_id: None,
                 tool_calls: Vec::new(),
             },
             crate::protocol::HistoryMessage {
                 role: "assistant".to_string(),
                 content: Some("Done.".to_string()),
+                display: None,
                 tool_call_id: None,
                 tool_calls: Vec::new(),
             },
             crate::protocol::HistoryMessage {
                 role: "user".to_string(),
                 content: Some("write the docs".to_string()),
+                display: None,
                 tool_call_id: None,
                 tool_calls: Vec::new(),
             },

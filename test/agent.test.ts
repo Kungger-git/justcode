@@ -741,3 +741,64 @@ test("agent leaves a text-shaped tool call alone when repair is disabled", async
     await server.close();
   }
 });
+
+test("agent formats escaped responses and hides truncated tool calls", async () => {
+  const cwd = workspace();
+  const server = await startMockServer([
+    {
+      content: '#!/bin/bash\\necho \\"hello\\"\\nline two\\nline three',
+    },
+    {
+      content:
+        '<tool_call>{"name":"write","arguments":{"content":"#!/bin/bash\\necho \\"hi',
+      finishReason: "length",
+    },
+  ]);
+  try {
+    const config = configFor(server.baseUrl);
+    const provider = new Provider({
+      baseUrl: config.baseUrl,
+      apiKey: "test",
+      model: config.model,
+      maxTokens: 512,
+      temperature: 0,
+      maxRetries: 0,
+    });
+    const session = Session.create(cwd, config.model);
+    const streamed: string[] = [];
+    const replaced: string[] = [];
+    const notices: string[] = [];
+    const agent = new Agent({
+      provider,
+      tools: createTools(),
+      permissions: new PermissionManager(config, false),
+      session,
+      config,
+      ui: {
+        onText(text) {
+          streamed.push(text);
+        },
+        onTextReplace(text) {
+          replaced.push(text);
+        },
+        onNotice(text) {
+          notices.push(text);
+        },
+      },
+    });
+
+    await agent.run("write a script");
+    assert.equal(
+      streamed.join(""),
+      '#!/bin/bash\necho "hello"\nline two\nline three',
+    );
+    assert.equal(replaced[0], '#!/bin/bash\necho "hello"\nline two\nline three');
+
+    await agent.run("try again");
+    assert.equal(streamed.join(""), '#!/bin/bash\necho "hello"\nline two\nline three');
+    assert.equal(replaced[1], "");
+    assert.ok(notices.some((notice) => notice.includes("incomplete call was not run")));
+  } finally {
+    await server.close();
+  }
+});

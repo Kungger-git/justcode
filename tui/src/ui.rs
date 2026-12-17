@@ -487,8 +487,26 @@ fn entry_lines(app: &App, index: usize, width: u16) -> Vec<Line<'static>> {
                     )));
                 }
             }
+            // Default response design: a subtle accent rail keeps model
+            // output visually distinct from user prompts and tool cards.
             for line in owned {
-                lines.extend(wrap_line(line, width as usize, 0));
+                let empty = line
+                    .spans
+                    .iter()
+                    .all(|span| span.content.trim().is_empty());
+                if empty {
+                    lines.push(Line::from(""));
+                    continue;
+                }
+                let mut prefixed = vec![Span::styled(
+                    "▎ ",
+                    Style::default().fg(theme.accent),
+                )];
+                prefixed.extend(line.spans);
+                let mut wrapped = Line::from(prefixed);
+                wrapped.style = line.style;
+                wrapped.alignment = line.alignment;
+                lines.extend(wrap_line(wrapped, width as usize, 2));
             }
             lines.push(Line::from(""));
         }

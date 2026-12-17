@@ -24,6 +24,16 @@ OPENROUTER_KEY=sk-or-v1-...
 justcode`,
   },
   {
+    name: "runai",
+    tag: "local",
+    body: "justcode discovers models in ~/.runai/models automatically and starts the local API on demand.",
+    code: `# models downloaded with runai
+runai pull qwen3.5-4b
+
+# justcode lists them in /models and switches endpoints on select
+justcode -m qwen3.5-4b`,
+  },
+  {
     name: "vLLM",
     tag: "local",
     body: "Serve a tool-capable model, then point justcode at its /v1 endpoint. No API key is sent.",

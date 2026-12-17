@@ -1,6 +1,11 @@
 import { isOpenRouter } from "../config.ts";
 import type { Config } from "../config.ts";
-import { ProviderError, providerErrorFromResponse } from "../errors.ts";
+import { ProviderError, isAbortError, providerErrorFromResponse } from "../errors.ts";
+import {
+  isRunaiBaseUrl,
+  runaiContextSize,
+  runaiMaxTokens,
+} from "../models/local.ts";
 import { parseModelsPayload } from "../models/parse.ts";
 import type { ModelInfo } from "../models/types.ts";
 import type { ChatMessage, ReasoningDetail, StreamResult, ToolCall, Usage } from "../types.ts";
@@ -77,6 +82,99 @@ export function toWireMessages(
   });
 }
 
+/**
+ * runai accepts only system/user/assistant text messages ending with a user
+ * message. Rewrite tool-result turns and native tool calls into the text
+ * protocol justcode's tool-repair layer understands.
+ */
+export function toRunaiWireMessages(
+  messages: ChatMessage[],
+): Array<{ role: "system" | "user" | "assistant"; content: string }> {
+  const out: Array<{ role: "system" | "user" | "assistant"; content: string }> = [];
+  const pushUser = (content: string) => {
+    const last = out[out.length - 1];
+    if (last?.role === "user") {
+      last.content = `${last.content}\n\n${content}`;
+    } else {
+      out.push({ role: "user", content });
+    }
+  };
+  for (const message of messages) {
+    if (message.role === "tool") {
+      const label = message.tool_call_id ? ` (${message.tool_call_id})` : "";
+      pushUser(`Tool result${label}:\n${message.content ?? ""}`);
+      continue;
+    }
+    if (message.role === "assistant") {
+      let content = typeof message.content === "string" ? message.content : "";
+      if (message.tool_calls?.length && !content.includes("<tool_call>")) {
+        const blocks = message.tool_calls.map((call) => {
+          let args: unknown = call.function.arguments;
+          try {
+            args = JSON.parse(call.function.arguments);
+          } catch {
+            // Keep malformed arguments as text so the model can see and fix them.
+          }
+          return `<tool_call>${JSON.stringify({
+            name: call.function.name,
+            arguments: args,
+          })}</tool_call>`;
+        });
+        content = [content, ...blocks].filter(Boolean).join("\n");
+      }
+      out.push({ role: "assistant", content });
+      continue;
+    }
+    if (message.role === "system") {
+      out.push({
+        role: "system",
+        content: typeof message.content === "string" ? message.content : "",
+      });
+      continue;
+    }
+    if (message.role === "user") {
+      pushUser(typeof message.content === "string" ? message.content : "");
+      continue;
+    }
+    pushUser(String(message.content ?? ""));
+  }
+  if (out.length === 0 || out[out.length - 1]?.role !== "user") {
+    pushUser("Continue.");
+  }
+  return out;
+}
+
+/**
+ * runai runs a fixed-size llama.cpp context. Clamp max_tokens against a
+ * conservative prompt-size estimate so large prompts still leave room to answer.
+ */
+export function runaiOutputBudget(
+  messages: Array<{ content?: unknown }>,
+  requested: number,
+  options: { contextSize?: number; maxTokens?: number } = {},
+): number {
+  const context = options.contextSize ?? runaiContextSize();
+  const modelMax = options.maxTokens ?? runaiMaxTokens();
+  const chars = messages.reduce(
+    (total, message) =>
+      total + (typeof message.content === "string" ? message.content.length : 0),
+    0,
+  );
+  const promptTokens = Math.ceil(chars / 3);
+  const room = context - promptTokens - 128;
+  return Math.max(1, Math.min(Math.floor(requested), context, modelMax, room));
+}
+
+function runaiFetchFailure(model: string, error: unknown): ProviderError {
+  const detail = error instanceof Error ? error.message : String(error);
+  return new ProviderError(
+    `Local runai model "${model}" closed the connection before producing output (${detail}). ` +
+      "runai stops requests that produce no output for 120s; the model may be too large for this machine, " +
+      "or the prompt/output budget is too large. Try a smaller model or a lower RUNAI_MAX_TOKENS.",
+    { code: "local-no-output" },
+  );
+}
+
 export class OpenAIChatAdapter implements ProviderAdapter {
   kind = "openai-chat" as const;
   private options: AdapterOptions;
@@ -97,18 +195,23 @@ export class OpenAIChatAdapter implements ProviderAdapter {
   }
 
   private body(request: AdapterRequest, stream: boolean): Record<string, unknown> {
-    const messages = toWireMessages(request.messages, {
-      roundTripReasoning: this.options.roundTripReasoning,
-    });
+    const runai = isRunaiBaseUrl(this.options.baseUrl);
+    const messages = runai
+      ? (toRunaiWireMessages(request.messages) as unknown as WireMessage[])
+      : toWireMessages(request.messages, {
+          roundTripReasoning: this.options.roundTripReasoning,
+        });
     const body: Record<string, unknown> = {
       model: request.model ?? this.options.model,
       messages,
       stream,
-      max_tokens: this.options.maxTokens,
+      max_tokens: runai
+        ? runaiOutputBudget(messages, this.options.maxTokens)
+        : this.options.maxTokens,
       temperature: this.options.temperature,
     };
-    if (stream) body.stream_options = { include_usage: true };
-    if (request.tools?.length) {
+    if (stream && !runai) body.stream_options = { include_usage: true };
+    if (!runai && request.tools?.length) {
       body.tools = request.tools;
       body.tool_choice = "auto";
     }
@@ -175,6 +278,10 @@ export class OpenAIChatAdapter implements ProviderAdapter {
             `The provider did not respond within ${idleMs}ms.`,
             { code: "timeout" },
           );
+        }
+        if (isAbortError(error)) throw error;
+        if (isRunaiBaseUrl(this.options.baseUrl) && !(error instanceof ProviderError)) {
+          throw runaiFetchFailure(request.model ?? this.options.model, error);
         }
         throw error;
       }
@@ -321,6 +428,18 @@ export class OpenAIChatAdapter implements ProviderAdapter {
         buffer += decoder.decode();
         const payload = sseData(buffer);
         if (payload !== undefined) handleEvent(payload);
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        if (idle.timedOut) {
+          throw new ProviderError(
+            `The provider stream was idle for ${idleMs}ms.`,
+            { code: "timeout" },
+          );
+        }
+        if (isRunaiBaseUrl(this.options.baseUrl) && !(error instanceof ProviderError)) {
+          throw runaiFetchFailure(request.model ?? this.options.model, error);
+        }
+        throw error;
       } finally {
         reader.releaseLock();
       }
@@ -338,7 +457,13 @@ export class OpenAIChatAdapter implements ProviderAdapter {
     options: { signal?: AbortSignal; maxTokens?: number; model?: string } = {},
   ): Promise<string> {
     const body = this.body({ messages, model: options.model }, false);
-    body.max_tokens = options.maxTokens ?? this.options.maxTokens;
+    const requested = options.maxTokens ?? this.options.maxTokens;
+    body.max_tokens = isRunaiBaseUrl(this.options.baseUrl)
+      ? runaiOutputBudget(
+          toRunaiWireMessages(messages),
+          requested,
+        )
+      : requested;
     body.stream = false;
 
     let response: Response;
@@ -352,6 +477,9 @@ export class OpenAIChatAdapter implements ProviderAdapter {
           : AbortSignal.timeout(5 * 60_000),
       });
     } catch (error) {
+      if (isRunaiBaseUrl(this.options.baseUrl) && !isAbortError(error)) {
+        throw runaiFetchFailure(options.model ?? this.options.model, error);
+      }
       throw new ProviderError(
         `Could not reach ${this.options.baseUrl}: ${error instanceof Error ? error.message : String(error)}`,
       );

@@ -3,7 +3,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
 
   ❯ The retry test in test/provider.test.ts is failing. Can you fix it?
 
-  Let me read the test and the retry helper.
+  ▎ Let me read the test and the retry helper.
 
 
     ▸ ✓ read  1 file  ·  3ms
@@ -11,7 +11,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
     │   42    cons│  filter  ▊                                                                       │
     │   43    awai│ ▸ ● Fix retry backoff  /home/dev/justcode  Nov 30 10:53  ·  deepseek/deepseek-v4.│
                   │     Add multiedit tool  /home/dev/justcode  Nov 29 07:06  ·  nvidia/nemotron-3-ul│
-  backoff() ignore│     Explain the JSONL backend  /home/dev/justcode  Nov 26 23:33  ·  google/gemma-│
+  ▎ backoff() igno│     Explain the JSONL backend  /home/dev/justcode  Nov 26 23:33  ·  google/gemma-│
                   │     (untitled)  /home/dev/justcode  Nov 25 19:46  ·  deepseek/deepseek-v4.1-flash│
                   │                                                                                  │
     ▸ ✓ edit  src/│                                                                                  │
@@ -33,8 +33,8 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
     │             ╰ Enter resume · Ctrl+F fork · ↑↓ move · type to filter · Esc close ───────────────╯
     │ … 1 more lines  (Alt+E to expand)
 
-  All three tests pass. The fix honours a server-supplied delay, capped at 30s so a bad header cannot stall the agent,
-   and keeps the exponential curve as the fallback.
+  ▎ All three tests pass. The fix honours a server-supplied delay, capped at 30s so a bad header cannot stall the agen
+    t, and keeps the exponential curve as the fallback.
 
 
 

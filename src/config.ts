@@ -154,6 +154,16 @@ export interface BudgetConfig {
   reserve: boolean;
 }
 
+/** Local GGUF models managed by runai. */
+export interface LocalModelsConfig {
+  /** Discover models in the runai model directory and list them with remote models. */
+  enabled: boolean;
+  /** Start `runai serve` when a local model is selected and no server is running. */
+  autoServe: boolean;
+  /** Override the model directory (defaults to $RUNAI_MODEL_DIR or ~/.runai/models). */
+  dir?: string;
+}
+
 /** `/goal` judge settings and loop limits. */
 export interface GoalConfig {
   judgeModel?: string;
@@ -244,6 +254,8 @@ export interface Config {
   toolRepair: ToolRepairConfig;
   /** Hard spend caps and up-front estimates. */
   budget: BudgetConfig;
+  /** Local runai GGUF model discovery. */
+  localModels: LocalModelsConfig;
   /** `/goal` judge model and loop limits. */
   goal: GoalConfig;
   /** Package registry checks before installs and new imports. */
@@ -408,6 +420,11 @@ export function defaultConfig(): Config {
       expectedOutputTokens: undefined,
       unknownPricing: "block",
       reserve: true,
+    },
+    localModels: {
+      enabled: true,
+      autoServe: true,
+      dir: undefined,
     },
     goal: {
       judgeModel: undefined,
@@ -1109,6 +1126,28 @@ function merge(base: Config, override: Record<string, unknown>): Config {
       next.agents = agents;
       continue;
     }
+    if (key === "localModels") {
+      if (value === null) {
+        next.localModels = { ...base.localModels, enabled: false };
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("localModels must be an object.");
+      }
+      const item = value as Record<string, unknown>;
+      if (item.enabled !== undefined && typeof item.enabled !== "boolean") {
+        throw new Error("localModels.enabled must be true or false.");
+      }
+      if (item.autoServe !== undefined && typeof item.autoServe !== "boolean") {
+        throw new Error("localModels.autoServe must be true or false.");
+      }
+      next.localModels = {
+        enabled: item.enabled ?? base.localModels.enabled,
+        autoServe: item.autoServe ?? base.localModels.autoServe,
+        dir: optionalString(item.dir, "localModels.dir") ?? base.localModels.dir,
+      };
+      continue;
+    }
     if (key === "worktree") {
       if (value === null) {
         next.worktree = { ...base.worktree };
@@ -1405,6 +1444,16 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): Config
   if (lookup("JUSTCODE_BELL") === "1" || lookup("JUSTCODE_BELL") === "true") {
     config.bell = true;
   }
+  const localModels = lookup("JUSTCODE_LOCAL_MODELS");
+  if (localModels !== undefined) {
+    config.localModels.enabled = localModels !== "0" && localModels.toLowerCase() !== "false";
+  }
+  const localAutoServe = lookup("JUSTCODE_LOCAL_AUTOSERVE");
+  if (localAutoServe !== undefined) {
+    config.localModels.autoServe = localAutoServe !== "0" && localAutoServe.toLowerCase() !== "false";
+  }
+  const localModelDir = lookup("JUSTCODE_LOCAL_MODEL_DIR");
+  if (localModelDir) config.localModels.dir = localModelDir;
   const reasoningEffort = lookup("JUSTCODE_REASONING_EFFORT");
   if (reasoningEffort && reasoningEffort.trim().length > 0) {
     const effort = parseReasoningEffort(reasoningEffort);

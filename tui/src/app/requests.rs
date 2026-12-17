@@ -88,6 +88,7 @@ impl App {
                 self.invalidate();
             }
             Event::Text { text } => self.on_assistant_text(&text),
+            Event::TextReplace { text } => self.on_assistant_replace(&text),
             Event::Reasoning { text } => self.on_reasoning_text(&text),
             Event::ToolStart {
                 id,

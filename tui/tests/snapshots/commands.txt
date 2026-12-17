@@ -3,7 +3,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
 
   ❯ The retry test in test/provider.test.ts is failing. Can you fix it?
 
-  Let me read the test and the retry helper.
+  ▎ Let me read the test and the retry helper.
 
 
     ▸ ✓ read  1 file  ·  3ms
@@ -11,7 +11,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
     │   42    const res = new Response('', { status: 429, headers: { 'retry-after': '2' } });
     │   43    await backoff(1, res);
 
-  backoff() ignores the Retry-After header, so the test's 2s floor is never met.
+  ▎ backoff() ignores the Retry-After header, so the test's 2s floor is never met.
 
 
     ▸ ✓ edit  src/provider.ts  ·  11ms
@@ -33,7 +33,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
     │
     │ … 1 more lines  (Alt+E to expand)
   ╭ commands ────────────────────────────────────────────────────╮
-  │ /model           Switch the active model                     │apped at 30s so a bad header cannot stall the agent,
+  │ /model           Switch the active model                     │ capped at 30s so a bad header cannot stall the agen
   │ /models          List models advertised by the endpoint      │
   │ /mode            Switch between plan, build, and auto mode   │
   │ /mouse           Toggle terminal mouse capture               │

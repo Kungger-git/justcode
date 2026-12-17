@@ -88,6 +88,21 @@ test("nested, global, and local AGENTS.md files are all included in order", () =
   }
 });
 
+test("local system prompts can truncate long project instructions", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "justcode-prompt-local-"));
+  try {
+    writeFileSync(path.join(cwd, "AGENTS.md"), "RULE ".repeat(1000));
+    const prompt = buildSystemPrompt(cwd, defaultConfig(), false, "local-model", {
+      compactTools: true,
+      maxInstructionsChars: 100,
+    });
+    assert.match(prompt, /truncated to fit the local model context window/);
+    assert.ok(prompt.length < 5000);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test("project instructions are re-sent after compaction", async () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "justcode-prompt-compact-"));
   writeFileSync(path.join(cwd, "AGENTS.md"), "Always mention the instruction file.\n");

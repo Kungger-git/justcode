@@ -68,6 +68,24 @@ JUSTCODE_BASE_URL=http://127.0.0.1:8000/v1 \
 No key is sent when the key is empty. The same pattern works for vLLM, SGLang, llama.cpp, Ollama,
 and LM Studio. See [Providers](/providers/) for copyable setups.
 
+## Local runai models
+
+justcode reads `*.gguf` files from `$RUNAI_MODEL_DIR` (default `~/.runai/models`) and adds them to
+`/models` and the TUI picker. Selecting one points justcode at
+`http://127.0.0.1:$RUNAI_PORT/v1` and starts `runai serve --detach --model <path>` when needed.
+
+```bash
+justcode -m qwen3.5-4b
+```
+
+Local models honor `RUNAI_CONTEXT_SIZE` and `RUNAI_MAX_TOKENS`, accept `RUNAI_API_KEY`, and use
+justcode's text `<tool_call>` bridge because runai does not implement native OpenAI tool calls.
+justcode also fits requests to the local context window, shortens project instructions, and
+rewrites tool-result turns for runai's text-only message API. Choose a GGUF that fits in RAM
+and VRAM: runai closes requests that emit no output for 120 seconds, so oversized models that
+swap heavily can time out. Disable discovery or auto-start with `localModels.enabled` /
+`localModels.autoServe` or `JUSTCODE_LOCAL_MODELS=0` / `JUSTCODE_LOCAL_AUTOSERVE=0`.
+
 ## If authentication fails
 
 A 401 or 403 means the endpoint needs a key. Set `apiKey`, `--api-key`, or the OpenRouter

@@ -3,7 +3,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
                    ╭ help ──────────────────────────────────────────────────────────────────────────╮
   ❯ The retry test │  Composer                                                                      │
                    │  Enter                 send; queue while a turn is running                     │
-  Let me read the t│  Shift+Enter           insert a newline                                        │
+  ▎ Let me read the│  Shift+Enter           insert a newline                                        │
                    │  Alt+Enter             steer the running turn                                  │
                    │  Esc                   cancel the current request                              │
     ▸ ✓ read  1 fil│  Esc Esc               open the rewind picker                                  │
@@ -11,7 +11,7 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
     │   42    const│  Shift+Tab             toggle plan / build mode                                │
     │   43    await│  PageUp / PageDown     scroll the transcript                                   │
                    │                                                                                │
-  backoff() ignores│  Keys                                                                          │
+  ▎ backoff() ignor│  Keys                                                                          │
                    │  ctrl+q                quit                                                    │
                    │  ctrl+shift+p / f2     command palette                                         │
     ▸ ✓ edit  src/p│  ctrl+shift+o / f3     model picker                                            │
@@ -33,8 +33,8 @@ justcode v0.1.0   deepseek/deepseek-v4.1-flash-1017  ·  openrouter.ai/api/v1  �
     │              │  /                     commands and custom commands                            │
     │ … 1 more line│  @                     attach a file by name                                   │
                    │  !                     run a shell command directly                            │
-  All three tests p│                                                                                │ stall the agent,
-   and keeps the ex│  Connection                                                                    │
+  ▎ All three tests│                                                                                │ot stall the agen
+    t, and keeps th│  Connection                                                                    │
                    │  endpoint  https://openrouter.ai/api/v1                                        │
                    │  api key   configured                                                          │
                    ╰ Esc close ─────────────────────────────────────────────────────────────────────╯

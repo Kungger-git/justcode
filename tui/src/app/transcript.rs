@@ -197,6 +197,29 @@ impl App {
         }
     }
 
+    /// Replace the assistant text streamed for the current model response with
+    /// its final formatted form. An empty string removes the entry entirely
+    /// (for responses that only contained a tool call).
+    pub(crate) fn on_assistant_replace(&mut self, text: &str) {
+        let was_open = self.assistant_open;
+        self.finish_reasoning();
+        self.assistant_open = false;
+        if was_open && matches!(self.entries.last(), Some(Entry::Assistant(_))) {
+            let last = self.entries.len().saturating_sub(1);
+            if text.trim().is_empty() {
+                self.entries.pop();
+                self.invalidate();
+            } else if let Some(Entry::Assistant(existing)) = self.entries.last_mut() {
+                *existing = text.to_string();
+                self.touch_entry(last);
+            }
+            return;
+        }
+        if !text.trim().is_empty() {
+            self.push_entry(Entry::Assistant(text.to_string()));
+        }
+    }
+
     pub(crate) fn on_reasoning_text(&mut self, text: &str) {
         let was_open = self.reasoning_open;
         self.assistant_open = false;
@@ -406,8 +429,9 @@ impl App {
                     shown += 1;
                 }
                 "assistant" => {
-                    if !content.trim().is_empty() {
-                        self.entries.push(Entry::Assistant(content.to_string()));
+                    let display = message.display.as_deref().unwrap_or(content);
+                    if !display.trim().is_empty() {
+                        self.entries.push(Entry::Assistant(display.to_string()));
                         shown += 1;
                     }
                     for call in &message.tool_calls {

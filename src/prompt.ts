@@ -92,6 +92,7 @@ export function buildSystemPrompt(
   config: Config,
   planMode: boolean,
   model: string,
+  options: { compactTools?: boolean; maxInstructionsChars?: number } = {},
 ): string {
   const sections: string[] = [];
 
@@ -119,6 +120,7 @@ export function buildSystemPrompt(
     ].join("\n"),
   );
 
+  if (!options.compactTools) {
   sections.push(
     [
       "## Tools",
@@ -144,6 +146,7 @@ export function buildSystemPrompt(
       "If a call is rejected for malformed arguments, reissue it as one JSON object with every required field. Do not wrap native tool calls in prose.",
     ].join("\n"),
   );
+  }
 
   const files = instructionFiles(cwd);
   if (files.length > 0) {
@@ -152,7 +155,13 @@ export function buildSystemPrompt(
       if (!content) return "";
       return `### ${path.relative(cwd, file) || file}\n${content}`;
     });
-    const joined = blocks.filter(Boolean).join("\n\n");
+    let joined = blocks.filter(Boolean).join("\n\n");
+    const limit = options.maxInstructionsChars;
+    if (limit !== undefined && limit > 0 && joined.length > limit) {
+      joined =
+        joined.slice(0, limit).trimEnd() +
+        "\n… (truncated to fit the local model context window)";
+    }
     if (joined) {
       sections.push(
         "## Project instructions\nThese instructions come from the repository. Follow them unless the user says otherwise.\n\n" + joined,
@@ -183,6 +192,62 @@ export function buildSystemPrompt(
   }
 
   return sections.join("\n\n");
+}
+
+function describeToolParameters(parameters: Record<string, unknown>): string {
+  const properties =
+    parameters.properties && typeof parameters.properties === "object"
+      ? (parameters.properties as Record<string, Record<string, unknown>>)
+      : {};
+  const required = new Set(
+    Array.isArray(parameters.required)
+      ? parameters.required.filter((item): item is string => typeof item === "string")
+      : [],
+  );
+  return Object.entries(properties)
+    .map(([name, schema]) => {
+      const rawType = schema?.type;
+      const type =
+        typeof rawType === "string"
+          ? rawType
+          : Array.isArray(rawType)
+            ? rawType.join("|")
+            : "any";
+      const values =
+        Array.isArray(schema?.enum) && schema.enum.length > 0
+          ? `=${schema.enum.map(String).join("|")}`
+          : "";
+      return `${name}:${type}${values}${required.has(name) ? "*" : ""}`;
+    })
+    .join(", ");
+}
+
+function firstSentence(text: string): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const match = /^(.+?[.!?])(?:\s|$)/.exec(normalized);
+  return (match ? match[1] : normalized).slice(0, 160);
+}
+
+/**
+ * Compact tool instructions for endpoints without native tool calling, such as
+ * the local runai API. justcode's tool-repair layer parses these text calls.
+ */
+export function localToolPrompt(
+  tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
+): string {
+  if (tools.length === 0) return "";
+  const lines = tools.map((tool) => {
+    const params = describeToolParameters(tool.parameters);
+    return `- ${tool.name}${params ? `(${params})` : ""}: ${firstSentence(tool.description)}`;
+  });
+  return [
+    "## Tool calling on this endpoint",
+    "Native tool calls are not supported by this local endpoint. To call a tool, reply with exactly one block and no surrounding prose:",
+    '<tool_call>{"name":"<tool>","arguments":{...}}</tool_call>',
+    "Arguments must be a JSON object; keys marked * are required. Wait for the tool result before continuing.",
+    "Available tools:",
+    ...lines,
+  ].join("\n");
 }
 
 export function compactionPrompt(transcript: string): string {

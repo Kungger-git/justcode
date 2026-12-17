@@ -18,7 +18,9 @@ import type { HookRunner as Hooks } from "./hooks.ts";
 import type { McpManager } from "./mcp/manager.ts";
 import type { ModelRegistry } from "./models/registry.ts";
 import { PermissionManager } from "./permissions.ts";
-import { buildSystemPrompt, instructionsSignature } from "./prompt.ts";
+import { buildSystemPrompt, instructionsSignature, localToolPrompt } from "./prompt.ts";
+import { isRunaiBaseUrl } from "./models/local.ts";
+import { formatAssistantResponse, ResponseStreamFormatter } from "./response-format.ts";
 import type { Provider } from "./provider.ts";
 import type { Session, TurnUsage } from "./session.ts";
 import type { SkillRegistry } from "./skills.ts";
@@ -34,6 +36,11 @@ export type PermissionAnswer = "once" | "session" | "deny";
 
 export interface AgentUI {
   onText(text: string): void;
+  /**
+   * Replace the assistant text streamed for the current model response with
+   * its final normalized display form. Tool-call-only responses pass "".
+   */
+  onTextReplace?(text: string): void;
   onReasoning?(text: string): void;
   onToolStart?(
     id: string,
@@ -217,7 +224,10 @@ export class Agent {
     const plan = this.permissions.isPlanMode();
     const skillIndex = this.skills?.promptIndex() ?? "";
     const instructions = instructionsSignature(this.session.cwd);
-    const key = `${this.session.cwd}\0${this.config.model}\0${plan}\0${skillIndex}\0${instructions}\0${this.systemPromptAppend ?? ""}`;
+    const textTools = isRunaiBaseUrl(this.config.baseUrl)
+      ? localToolPrompt(this.availableTools())
+      : "";
+    const key = `${this.session.cwd}\0${this.config.model}\0${plan}\0${skillIndex}\0${instructions}\0${textTools}\0${this.systemPromptAppend ?? ""}`;
     if (this.promptCache?.key !== key) {
       const started = performance.now();
       const base = buildSystemPrompt(
@@ -225,9 +235,16 @@ export class Agent {
         this.config,
         plan,
         this.config.model,
+        {
+          compactTools: textTools.length > 0,
+          // Small local context windows (runai defaults to 4096 tokens) cannot
+          // afford a full repository AGENTS.md alongside the tool protocol.
+          maxInstructionsChars: textTools.length > 0 ? 1000 : undefined,
+        },
       );
       const sections = [base];
       if (skillIndex) sections.push(skillIndex);
+      if (textTools) sections.push(textTools);
       if (this.systemPromptAppend) sections.push(`## Custom agent instructions\n${this.systemPromptAppend}`);
       const value = sections.join("\n\n");
       this.promptCache = { key, value };
@@ -423,6 +440,7 @@ export class Agent {
         : undefined;
       let streamedText = "";
       let streamedReasoning = "";
+      const responseFormatter = new ResponseStreamFormatter();
       const requestStarted = Date.now();
       let firstToken = true;
 
@@ -438,7 +456,8 @@ export class Agent {
               trace("first token", { ms: Date.now() - requestStarted });
             }
             streamedText += text;
-            this.ui.onText(text);
+            const visible = responseFormatter.push(text);
+            if (visible.length > 0) this.ui.onText(visible);
           },
           onReasoning: (text) => {
             streamedReasoning += text;
@@ -455,6 +474,9 @@ export class Agent {
         }
         throw error;
       }
+
+      const streamedTail = responseFormatter.flush();
+      if (streamedTail.length > 0) this.ui.onText(streamedTail);
 
       if (this.budget) {
         const usage = result.usage;
@@ -474,10 +496,23 @@ export class Agent {
       const repaired = repairToolCalls(result, this.availableTools(), this.config.toolRepair);
       let repairedCalls = repaired.calls;
       let repairedContent = repaired.content;
+      const preserveTextCalls = isRunaiBaseUrl(this.config.baseUrl);
+      const display = formatAssistantResponse(repairedContent);
+      this.ui.onTextReplace?.(display.text);
+      if (display.truncatedToolCall) {
+        const reason =
+          result.finishReason === "length"
+            ? "ran out of output space"
+            : "stopped";
+        this.ui.onNotice?.(
+          `The model ${reason} while writing a tool call; the incomplete call was not run. ` +
+            "Ask it to retry with a smaller response or raise RUNAI_MAX_TOKENS.",
+        );
+      }
       if (repaired.issues.length > 0) {
         const assistant: ChatMessage = {
           role: "assistant",
-          content: repairedContent,
+          content: preserveTextCalls ? result.content : repairedContent,
         };
         if (repairedCalls.length > 0) assistant.tool_calls = repairedCalls;
         this.session.addMessage(assistant);
@@ -507,7 +542,11 @@ export class Agent {
 
       const assistant: ChatMessage = {
         role: "assistant",
-        content: repairedContent.length > 0 ? repairedContent : "",
+        content: preserveTextCalls
+          ? result.content
+          : repairedContent.length > 0
+            ? repairedContent
+            : "",
       };
       if (repairedCalls.length > 0) assistant.tool_calls = repairedCalls;
       if (result.reasoning.length > 0) assistant.reasoning = result.reasoning;

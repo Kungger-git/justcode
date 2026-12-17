@@ -5,6 +5,7 @@ import {
   isAbortError,
   isTimeoutError,
 } from "./errors.ts";
+import { isRunaiBaseUrl } from "./models/local.ts";
 import { parsePricing } from "./models/parse.ts";
 import type { ModelInfo } from "./models/types.ts";
 import type { ChatMessage, StreamResult, ToolSchema } from "./types.ts";
@@ -255,9 +256,11 @@ export class Provider {
       } catch (error) {
         if (isAbortError(error) || request.signal?.aborted) throw error;
         const failure = error instanceof ProviderError ? error : undefined;
-        const retryable = failure
-          ? isRetryableStatus(failure.status) || failure.status === undefined
-          : error instanceof TypeError || isTimeoutError(error);
+        const retryable =
+          failure?.code !== "local-no-output" &&
+          (failure
+            ? isRetryableStatus(failure.status) || failure.status === undefined
+            : error instanceof TypeError || isTimeoutError(error));
 
         const rateLimited =
           failure !== undefined &&
@@ -365,6 +368,9 @@ export function createProvider(config: Config): Provider {
     fallbackChain: config.fallback.chain,
     fallbackOnError: config.fallback.onProviderError,
     maxFallbacks: config.fallback.maxEscalations,
+    // runai loads GGUF weights on demand, which can exceed the default
+    // 90-second first-byte timeout for large models.
+    idleTimeoutMs: isRunaiBaseUrl(config.baseUrl) ? 600_000 : undefined,
   });
 }
 

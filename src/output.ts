@@ -38,6 +38,7 @@ function writeLine(value: Record<string, unknown>): void {
 export class MachineOutput implements AgentUI {
   private format: Exclude<OutputFormat, "text">;
   private text = "";
+  private segment = "";
   private reasoning = "";
   private tools: ToolRecord[] = [];
   private open = new Map<string, ToolRecord>();
@@ -54,7 +55,21 @@ export class MachineOutput implements AgentUI {
 
   onText(text: string): void {
     this.text += text;
+    this.segment += text;
     this.stream({ type: "text", text });
+  }
+
+  onTextReplace(text: string): void {
+    const segment = this.segment;
+    this.segment = "";
+    if (segment.length > 0 && this.text.endsWith(segment)) {
+      this.text = this.text.slice(0, -segment.length) + text;
+    } else if (text.length > 0) {
+      this.text += text;
+    }
+    if (text !== segment) {
+      this.stream({ type: "text_replace", text });
+    }
   }
 
   onReasoning(text: string): void {

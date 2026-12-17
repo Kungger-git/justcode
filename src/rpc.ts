@@ -12,6 +12,7 @@ import { diffLines } from "./diff.ts";
 import { diffKey, rememberDiff } from "./diff-cache.ts";
 import { isAbortError } from "./errors.ts";
 import { refreshGitInfo } from "./git.ts";
+import { formatAssistantResponse } from "./response-format.ts";
 import type { AskUserRequest } from "./tools/ask-user.ts";
 import { applyEdit } from "./tools/edit.ts";
 import { resolveWorkspacePath } from "./tools/paths.ts";
@@ -175,6 +176,10 @@ class RpcUI implements AgentUI {
 
   onText(text: string): void {
     emitText(text);
+  }
+
+  onTextReplace(text: string): void {
+    emit({ type: "text_replace", text });
   }
 
   onReasoning(text: string): void {
@@ -348,6 +353,10 @@ function historyEvent(): Record<string, unknown> {
     messages: controller.session.messages.map((message) => ({
       role: message.role,
       content: typeof message.content === "string" ? message.content : null,
+      display:
+        message.role === "assistant" && typeof message.content === "string"
+          ? formatAssistantResponse(message.content).text
+          : null,
       tool_call_id: message.tool_call_id ?? null,
       tool_calls:
         message.tool_calls?.map((call) => {

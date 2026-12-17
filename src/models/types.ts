@@ -20,7 +20,9 @@ export interface ModelInfo {
   /** Protocol the endpoint speaks, when known. */
   provider?: ProviderKind;
   /** Where this record came from. */
-  source?: "network" | "cache" | "fallback";
+  source?: "network" | "cache" | "fallback" | "local";
+  /** Absolute path for models discovered on disk. */
+  localPath?: string;
   fetchedAt?: number;
 }
 
